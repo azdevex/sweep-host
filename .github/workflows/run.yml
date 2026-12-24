@@ -1,17 +1,26 @@
-# Declaration only: this file exists so the workflow can be dispatched. The real code is on the devops branch (same file name).
 name: Sweep host
-run-name: sweep host (declaration)
+run-name: sweep host ${{ inputs.id }}
 on:
   workflow_dispatch:
     inputs:
-      stub:
-        description: Unused (the devops branch defines the real inputs)
-        required: false
+      id:
+        description: Opaque id (24 hex)
+        required: true
         type: string
+      os:
+        required: true
+        type: choice
+        options: [linux]
+      mode:
+        required: false
+        type: choice
+        default: sweep
+        options: [sweep]
 permissions:
   contents: read
+  id-token: write
 jobs:
-  declared:
+  host:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "This is the declaration on main. Dispatch with ref devops."
+      - run: echo "devops run.yml id=${{ inputs.id }} mode=${{ inputs.mode }}"
