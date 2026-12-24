@@ -134,6 +134,32 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(sent[0], {"hid": "h", "v": 2, "drain": True, "inflight": 2}); self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done", "inflight": 0})
         self.assertGreaterEqual(c.t, 6)
 
+    def test_schedule_off_drains_a_sole_connector_at_the_mark(self):
+        c = Clock(); drained = []
+        out = sweep.hold("h", ask=lambda p, b: {"action": "hold", "peers": 0, "schedule": False}, sleep=c.sleep, clock=c.now, until=100_000, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")
+        self.assertEqual(out, "Drained"); self.assertEqual(drained, ["drained without successor"]); self.assertLess(c.t, 100 + 60)
+
+    def test_deferral_ends_before_the_job_loop_limit(self):
+        c = Clock(); drained = []
+        until = (sweep.MAX_SECONDS - 60) * 1000          # the mark is a minute before the loop's own deadline
+        out = sweep.hold("h", ask=lambda p, b: {"action": "hold", "peers": 0, "schedule": True}, sleep=c.sleep, clock=c.now, until=until, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")
+        self.assertEqual(out, "Drained"); self.assertEqual(drained, ["drained without successor"]); self.assertLess(c.t, sweep.MAX_SECONDS)
+
+    def test_drain_is_bounded_when_cloudflared_and_the_proxy_never_settle(self):
+        class Proc:
+            def __init__(self, name, log): self.name, self.log = name, log
+            def send_signal(self, s): self.log.append(self.name + " SIGTERM")
+            def poll(self): return None
+            def terminate(self): self.log.append(self.name + " terminate")
+            def wait(self, timeout=None): pass
+            def kill(self): self.log.append(self.name + " kill")
+        log = []; c = Clock(); sent = []
+        def ask(p, b): sent.append(b); return {}
+        out = sweep.drain_node("h", [Proc("proxy", log), Proc("cf", log)], "hold done", ask=ask, sleep=c.sleep, clock=c.now, count=lambda: 3)
+        self.assertEqual(out, "Drained"); self.assertLessEqual(c.t, sweep.DRAIN_BOUND + 5)
+        self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done", "inflight": 3})
+        self.assertIn("proxy terminate", log)
+
 
 if __name__ == "__main__":
     unittest.main()

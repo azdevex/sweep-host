@@ -23,8 +23,10 @@ STATUS_PORT = "8788"             # the proxy's loopback-only status port (/_infl
 DEFER_SECONDS = 45 * 60          # a sole connector keeps serving this long past its hold mark before it drains anyway
 DEFER_CHECK_SECONDS = 5 * 60     # ... and looks for a connected successor this often
 CLOUDFLARED_GRACE = "120s"       # cloudflared --grace-period: it unregisters at SIGTERM and finishes its requests for up to this long
-CLOUDFLARED_WAIT = 150           # wait for cloudflared to exit
+CLOUDFLARED_WAIT = 125           # wait for cloudflared to exit (its grace period plus a margin)
 INFLIGHT_WAIT = 120              # then for the proxy to have no request in flight (cap)
+DRAIN_BOUND = 240                # the whole drain (SIGTERM to exit) ends after grace + 2 min whatever is left
+JOB_MARGIN = 300                 # a sole connector stops deferring this long before the job loop gives up
 
 
 def log(text):
@@ -75,10 +77,12 @@ def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False, unt
     """Poll until the Worker says end. Returns the outcome word. Network trouble is tolerated for a while, then we let go.
     ready=True (a successor that is fully up): every poll says so, the first one at once, so the Worker moves the slot's routing to this holder.
     until (epoch ms of the max hold, from the claim answer) switches on the self-ending protocol: at that mark the holder calls drain(end) when the Worker reports a connected peer
-    (end "hold done"); a sole connector keeps serving and looks again every DEFER_CHECK_SECONDS, and after DEFER_SECONDS drains anyway (end "drained without successor")."""
+    (end "hold done"); a sole connector keeps serving and looks again every DEFER_CHECK_SECONDS, and after DEFER_SECONDS drains anyway (end "drained without successor").
+    When the relay says the org's schedule is off (answer "schedule": false) no successor can come, so the sole connector drains at the mark. The deferral also ends before the loop's own limit."""
     deadline = clock() + MAX_SECONDS
     mark = clock() + max(0.0, until / 1000.0 - now()) if until is not None and drain else None
     next_check = mark
+    limit = None if mark is None else min(mark + DEFER_SECONDS, deadline - JOB_MARGIN)
     failures = 0
     first = ready
     while clock() < deadline:
@@ -103,7 +107,7 @@ def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False, unt
         if mark is not None and clock() >= next_check:
             if answer.get("peers", 0) > 0:
                 return drain("hold done")
-            if clock() >= mark + DEFER_SECONDS:
+            if answer.get("schedule") is False or clock() >= limit:
                 return drain("drained without successor")
             log("Hold mark reached and no other connector: serving on")
             next_check = clock() + DEFER_CHECK_SECONDS
@@ -136,19 +140,20 @@ def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic
     poll({"drain": True, "inflight": n0})
     log("Drain: marked draining (" + end + "), in-flight " + str(n0 if n0 is not None else "unknown"))
     cf = procs[1] if len(procs) > 1 else None
+    start = clock()
     if cf is not None:
         t0 = clock()
         try:
             cf.send_signal(signal.SIGTERM)
         except Exception:
             pass
-        while cf.poll() is None and clock() - t0 < CLOUDFLARED_WAIT:
+        while cf.poll() is None and clock() - t0 < min(CLOUDFLARED_WAIT, DRAIN_BOUND):
             sleep(2); keep()
         log("Drain: cloudflared " + ("exited" if cf.poll() is not None else "still running, killed") + " after " + str(int(clock() - t0)) + " s")
         if cf.poll() is None:
             cf.kill()
     t0 = clock(); n = count()
-    while n and clock() - t0 < INFLIGHT_WAIT:
+    while n and clock() - t0 < INFLIGHT_WAIT and clock() - start < DRAIN_BOUND:
         sleep(1); keep(); n = count()
     log("Drain: in-flight requests at exit: " + str(n if n is not None else "unknown") + " after " + str(int(clock() - t0)) + " s")
     if procs:
