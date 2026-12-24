@@ -210,7 +210,8 @@ def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")
     procs = []
     try:
         work = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
-        subprocess.run(["sh", str(Path(__file__).with_name("fetch-proxy.sh")), repo, str(work / "relay-proxy")], check=True, timeout=120)
+        pin = os.environ.get("CODE_REF", "")   # a release tag as code ref (a proving sweep) pins the proxy to that release; otherwise the release stable points at
+        subprocess.run(["sh", str(Path(__file__).with_name("fetch-proxy.sh")), repo, str(work / "relay-proxy")] + ([pin] if re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,40}", pin) else []), check=True, timeout=120)
         subprocess.run(["curl", "-fsSL", "-o", str(work / "cloudflared"), "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True, timeout=120)
         os.chmod(work / "cloudflared", 0o755)
         keys = work / "proxy-keys.json"; keys.write_text(json.dumps(fetch_keys()))

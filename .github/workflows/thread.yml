@@ -42,6 +42,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "0"
         run: python3 scripts/sweep.py
@@ -62,6 +63,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "1"
         run: python3 scripts/sweep.py
@@ -82,6 +84,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "2"
         run: python3 scripts/sweep.py
@@ -102,6 +105,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "3"
         run: python3 scripts/sweep.py
@@ -122,6 +126,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "4"
         run: python3 scripts/sweep.py
@@ -142,6 +147,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "5"
         run: python3 scripts/sweep.py
@@ -162,6 +168,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "6"
         run: python3 scripts/sweep.py
@@ -182,6 +189,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "7"
         run: python3 scripts/sweep.py
@@ -202,6 +210,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "8"
         run: python3 scripts/sweep.py
@@ -222,6 +231,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "9"
         run: python3 scripts/sweep.py
@@ -242,6 +252,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "10"
         run: python3 scripts/sweep.py
@@ -262,6 +273,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "11"
         run: python3 scripts/sweep.py
@@ -282,6 +294,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "12"
         run: python3 scripts/sweep.py
@@ -302,6 +315,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "13"
         run: python3 scripts/sweep.py
@@ -322,6 +336,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "14"
         run: python3 scripts/sweep.py
@@ -342,6 +357,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "15"
         run: python3 scripts/sweep.py
@@ -362,6 +378,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "16"
         run: python3 scripts/sweep.py
@@ -382,6 +399,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "17"
         run: python3 scripts/sweep.py
@@ -402,6 +420,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "18"
         run: python3 scripts/sweep.py
@@ -422,6 +441,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "19"
         run: python3 scripts/sweep.py
@@ -442,6 +462,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "20"
         run: python3 scripts/sweep.py
@@ -462,6 +483,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "21"
         run: python3 scripts/sweep.py
@@ -482,6 +504,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "22"
         run: python3 scripts/sweep.py
@@ -502,6 +525,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "23"
         run: python3 scripts/sweep.py
@@ -522,6 +546,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "24"
         run: python3 scripts/sweep.py
@@ -542,6 +567,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "25"
         run: python3 scripts/sweep.py
@@ -562,6 +588,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "26"
         run: python3 scripts/sweep.py
@@ -582,6 +609,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "27"
         run: python3 scripts/sweep.py
@@ -602,6 +630,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "28"
         run: python3 scripts/sweep.py
@@ -622,6 +651,7 @@ jobs:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "29"
         run: python3 scripts/sweep.py

@@ -161,5 +161,17 @@ class SweepTests(unittest.TestCase):
         self.assertIn("proxy terminate", log)
 
 
+class FetchProxyPin(unittest.TestCase):
+    def test_script_takes_an_optional_release_tag_that_beats_stable(self):
+        text = (Path(__file__).parent.parent / "scripts" / "fetch-proxy.sh").read_text()
+        self.assertIn('given="$3"', text)
+        self.assertIn('tag=$given', text)
+        self.assertLess(text.index('tag=$given'), text.index('refs/tags/stable'.join(["'", "'"]) if False else 'tag=$(printf'))
+
+    def test_only_a_release_tag_pins_the_proxy(self):
+        text = (Path(__file__).parent.parent / "scripts" / "sweep.py").read_text()
+        self.assertIn('CODE_REF', text); self.assertIn('v[0-9]', text)
+
+
 if __name__ == "__main__":
     unittest.main()
