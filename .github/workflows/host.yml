@@ -1,0 +1,62 @@
+name: Relay host (central)
+
+# The central reusable workflow: every host repo's run.yml (devops) is a thin caller that passes ONE JSON input, payload.
+# Adding a setting never touches the host repos. payload: {"mode":"sweep","id":"<24 hex>","threads":"10","chain_length":"5"}
+on:
+  workflow_call:
+    inputs:
+      payload:
+        description: JSON string with every setting (mode, id, threads, chain_length ...)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      id: ${{ steps.p.outputs.id }}
+      threads: ${{ steps.p.outputs.threads }}
+      parallel: ${{ steps.p.outputs.parallel }}
+      chain: ${{ steps.p.outputs.chain }}
+    steps:
+      - id: p
+        name: Validate the payload and cap the numbers
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          p = json.loads(os.environ["PAYLOAD"])
+          if p.get("mode") != "sweep" or not re.fullmatch(r"[0-9a-f]{24}", str(p.get("id", ""))):
+              raise SystemExit("bad payload")
+          def cap(v, hi):
+              v = str(p.get(v, ""))
+              return min(hi, max(1, int(v))) if re.fullmatch(r"[0-9]{1,3}", v) else 1
+          t, c = cap("threads", 20), cap("chain_length", 30)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("id=" + p["id"] + "\n")
+              out.write("threads=" + json.dumps(list(range(t))) + "\n")
+              out.write("parallel=" + str(t) + "\n")
+              out.write("chain=" + str(c) + "\n")
+          PY
+
+  thread:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
+      matrix:
+        thread: ${{ fromJSON(needs.plan.outputs.threads) }}
+    uses: azdevex/sweep-host/.github/workflows/thread.yml@devops
+    with:
+      id: ${{ needs.plan.outputs.id }}
+      thread: ${{ matrix.thread }}
+      chain_length: ${{ fromJSON(needs.plan.outputs.chain) }}
+    permissions:
+      contents: read
+      id-token: write

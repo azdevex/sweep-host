@@ -40,8 +40,10 @@ LINK = """  link%(i)d:
     outputs:
       hasmorejobs: ${{ steps.sweep.outputs.hasmorejobs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4          # the code lives in the central repo, not in the (thin) host repo that called us
         with:
+          repository: azdevex/sweep-host
+          ref: devops
           persist-credentials: false
       - id: sweep
         name: Report region, hold if wanted
