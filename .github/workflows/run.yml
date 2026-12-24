@@ -12,6 +12,6 @@ permissions:
   contents: read
 jobs:
   host:
-    uses: azdevex/sweep-host/.github/workflows/host.yml@devops
+    uses: azdevex/sweep-host/.github/workflows/host.yml@stable
     with:
       payload: ${{ inputs.payload }}
