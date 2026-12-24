@@ -58,5 +58,28 @@ class TrafficDelta(unittest.TestCase):
         self.assertIsNone(hb.traffic_delta())
 
 
+class BuildInfoTest(unittest.TestCase):
+    def run_with(self, answers):
+        class R:
+            def __init__(s, out, code=0): s.stdout, s.returncode = out, code
+        def run(cmd, **kw):
+            key = " ".join(cmd[3:]); out = answers.get(key)
+            return R(out + "\n") if out is not None else R("", 1)
+        return run
+
+    def test_release_is_the_code_ref_tag_and_commit_is_short(self):
+        run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f"})
+        self.assertEqual(hb.build_info("/x", run, {"CODE_REF": "v2026.12.24-12"}), {"release": "v2026.12.24-12", "commit": "a94539b4d2c1"})
+
+    def test_a_branch_ref_falls_back_to_the_exact_tag_at_head_else_none(self):
+        run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f", "describe --tags --exact-match HEAD": "v2026.12.24-14"})
+        self.assertEqual(hb.build_info("/x", run, {"CODE_REF": "devops"})["release"], "v2026.12.24-14")
+        run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f"})
+        self.assertEqual(hb.build_info("/x", run, {}), {"release": None, "commit": "a94539b4d2c1"})
+
+    def test_no_git_means_nothing_reported_and_never_raises(self):
+        def boom(*a, **k): raise OSError()
+        self.assertEqual(hb.build_info("/x", boom, {"CODE_REF": "main"}), {"release": None, "commit": None})
+
 if __name__ == "__main__":
     unittest.main()

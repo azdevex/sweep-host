@@ -6,10 +6,12 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 RELAY = os.environ.get("RELAY_URL") or "https://runner-relay.ref12cf.workers.dev"
 IMDS = os.environ.get("IMDS_URL") or "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
@@ -84,10 +86,31 @@ def traffic_delta():
         return None
 
 
+def build_info(root=None, run=subprocess.run, env=os.environ):
+    """The release this holder runs: the tag its scripts are checked out at (CODE_REF if it is one, else the exact tag at HEAD) and the commit. Missing parts stay None."""
+    root = root or str(Path(__file__).resolve().parent.parent)
+    def git(*a):
+        try:
+            r = run(["git", "-C", root, *a], capture_output=True, text=True, timeout=5)
+            return r.stdout.strip() if r.returncode == 0 else None
+        except Exception:
+            return None
+    commit = git("rev-parse", "HEAD")
+    ref = env.get("CODE_REF") or ""
+    tag = ref if re.fullmatch(r"v[0-9][0-9A-Za-z._-]*", ref) else git("describe", "--tags", "--exact-match", "HEAD")
+    return {"release": tag or None, "commit": commit[:12] if commit and re.fullmatch(r"[0-9a-f]{7,40}", commit) else None}
+
+
+BUILD = None
+
+
 def beat(relay_id, region, vm_size, ended=False, reason=None):
     """One POST. Returns True on success; any failure is a warning."""
     try:
-        body = {"id": relay_id, "region": region, "vm_size": vm_size}
+        global BUILD
+        if BUILD is None:
+            BUILD = build_info()
+        body = {"id": relay_id, "region": region, "vm_size": vm_size, **{k: v for k, v in BUILD.items() if v}}
         delta = usage_delta()
         if delta:
             body["usage"] = delta
