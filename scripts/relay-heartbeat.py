@@ -43,15 +43,42 @@ def oidc_token():
     return token
 
 
+USAGE_FILE = os.environ.get("USAGE_FILE")
+sent = {}  # sub -> [requests, bytes] already reported (the proxy's file is cumulative; the Worker adds what is new)
+
+
+def usage_delta():
+    """New per-caller counts since the last successful beat: {sub: [requests, bytes]}. Counts only, never URLs. {} when no proxy file."""
+    if not USAGE_FILE:
+        return {}
+    try:
+        with open(USAGE_FILE) as f:
+            now = json.load(f)
+        out = {}
+        for sub, (n, b) in now.items():
+            if re.fullmatch(r"[A-Za-z0-9_.:()-]{1,64}", sub):
+                o = sent.get(sub, [0, 0])
+                if n > o[0] or b > o[1]:
+                    out[sub] = [n - o[0], b - o[1]]
+        return out
+    except Exception:
+        return {}
+
+
 def beat(relay_id, region, vm_size, ended=False, reason=None):
     """One POST. Returns True on success; any failure is a warning."""
     try:
         body = {"id": relay_id, "region": region, "vm_size": vm_size}
+        delta = usage_delta()
+        if delta:
+            body["usage"] = delta
         if ended:
             body.update(ended=True, reason=reason)
         req = urllib.request.Request(RELAY + "/heartbeat", data=json.dumps(body).encode(), headers={
             "Authorization": "Bearer " + oidc_token(), "Content-Type": "application/json", "User-Agent": "relay-heartbeat"})
         with urllib.request.urlopen(req, timeout=10):
+            for sub, (n, b) in delta.items():
+                o = sent.setdefault(sub, [0, 0]); o[0] += n; o[1] += b
             return True
     except Exception as error:
         warn("%s (job unaffected)" % (("HTTP %d" % error.code) if hasattr(error, "code") else type(error).__name__))

@@ -136,7 +136,7 @@ def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")
         subprocess.run(["curl", "-fsSL", "-o", str(work / "cloudflared"), "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True, timeout=120)
         os.chmod(work / "cloudflared", 0o755)
         keys = work / "proxy-keys.json"; keys.write_text(json.dumps(fetch_keys()))
-        procs.append(subprocess.Popen([str(work / "relay-proxy")], env={**os.environ, "PROXY_PORT": "8787", "PROXY_KEYS_FILE": str(keys)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        procs.append(subprocess.Popen([str(work / "relay-proxy")], env={**os.environ, "PROXY_PORT": "8787", "PROXY_KEYS_FILE": str(keys), "USAGE_FILE": str(work / "usage.json")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         print("::add-mask::" + info["token"], flush=True)
         procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:" + METRICS_PORT, "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         log("Tunnel up: " + info["host"])
@@ -159,7 +159,7 @@ def stop_tunnel(procs):
 
 def start_heartbeat(hid):
     try:
-        return subprocess.Popen([sys.executable, str(Path(__file__).with_name("relay-heartbeat.py"))], stdin=subprocess.PIPE, text=True, env={**os.environ, "RELAY_ID": hid})
+        return subprocess.Popen([sys.executable, str(Path(__file__).with_name("relay-heartbeat.py"))], stdin=subprocess.PIPE, text=True, env={**os.environ, "RELAY_ID": hid, "USAGE_FILE": str(Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "usage.json")})
     except Exception:
         print("::warning::heartbeat could not start (job unaffected)", flush=True)
         return None
