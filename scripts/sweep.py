@@ -3,6 +3,7 @@ No credential is stored: the Worker authenticates this run by its OIDC token. Pu
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -18,6 +19,12 @@ MAX_SECONDS = 350 * 60
 MAX_POLL_FAILURES = 9
 DRAIN_SECONDS = 10
 METRICS_PORT = "20241"
+STATUS_PORT = "8788"             # the proxy's loopback-only status port (/_inflight)
+DEFER_SECONDS = 45 * 60          # a sole connector keeps serving this long past its hold mark before it drains anyway
+DEFER_CHECK_SECONDS = 5 * 60     # ... and looks for a connected successor this often
+CLOUDFLARED_GRACE = "120s"       # cloudflared --grace-period: it unregisters at SIGTERM and finishes its requests for up to this long
+CLOUDFLARED_WAIT = 150           # wait for cloudflared to exit
+INFLIGHT_WAIT = 120              # then for the proxy to have no request in flight (cap)
 
 
 def log(text):
@@ -64,18 +71,27 @@ def post(path, body):
         return json.load(r)
 
 
-def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False):
+def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False, until=None, drain=None, now=time.time):
     """Poll until the Worker says end. Returns the outcome word. Network trouble is tolerated for a while, then we let go.
-    ready=True (a successor that is fully up): every poll says so, the first one at once, so the Worker moves the slot's routing to this holder and drains the old one."""
+    ready=True (a successor that is fully up): every poll says so, the first one at once, so the Worker moves the slot's routing to this holder.
+    until (epoch ms of the max hold, from the claim answer) switches on the self-ending protocol: at that mark the holder calls drain(end) when the Worker reports a connected peer
+    (end "hold done"); a sole connector keeps serving and looks again every DEFER_CHECK_SECONDS, and after DEFER_SECONDS drains anyway (end "drained without successor")."""
     deadline = clock() + MAX_SECONDS
+    mark = clock() + max(0.0, until / 1000.0 - now()) if until is not None and drain else None
+    next_check = mark
     failures = 0
     first = ready
     while clock() < deadline:
         if not first:
             sleep(POLL_SECONDS)
         first = False
+        body = {"hid": hid}
+        if ready:
+            body["ready"] = True
+        if until is not None:
+            body["v"] = 2
         try:
-            answer = ask("/sweep/poll", {"hid": hid, "ready": True} if ready else {"hid": hid})
+            answer = ask("/sweep/poll", body)
             failures = 0
         except Exception:
             failures += 1
@@ -84,7 +100,63 @@ def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False):
             continue
         if answer.get("action") != "hold":
             return "Ended"
+        if mark is not None and clock() >= next_check:
+            if answer.get("peers", 0) > 0:
+                return drain("hold done")
+            if clock() >= mark + DEFER_SECONDS:
+                return drain("drained without successor")
+            log("Hold mark reached and no other connector: serving on")
+            next_check = clock() + DEFER_CHECK_SECONDS
     return "Deadline"
+
+
+def inflight(url="http://127.0.0.1:" + STATUS_PORT + "/_inflight"):
+    """Requests the proxy has in flight right now; None when it cannot be read."""
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            return int(r.read().decode().strip())
+    except Exception:
+        return None
+
+
+def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic, count=inflight):
+    """Leave the slot gracefully: mark draining on the relay, SIGTERM cloudflared (it unregisters its connections, so Cloudflare sends new requests to the other connector,
+    and finishes the requests it has), wait for it to exit, wait for the proxy's in-flight count to reach 0 (cap), stop the proxy, close the hold."""
+    def poll(extra):
+        try:
+            return ask("/sweep/poll", {"hid": hid, "v": 2, **extra})
+        except Exception:
+            return {}
+    last = [clock()]
+
+    def keep():                                  # the relay must keep hearing from us through the drain
+        if clock() - last[0] >= POLL_SECONDS:
+            poll({}); last[0] = clock()
+    poll({"drain": True})
+    log("Drain: marked draining (" + end + ")")
+    cf = procs[1] if len(procs) > 1 else None
+    if cf is not None:
+        t0 = clock()
+        try:
+            cf.send_signal(signal.SIGTERM)
+        except Exception:
+            pass
+        while cf.poll() is None and clock() - t0 < CLOUDFLARED_WAIT:
+            sleep(2); keep()
+        log("Drain: cloudflared " + ("exited" if cf.poll() is not None else "still running, killed") + " after " + str(int(clock() - t0)) + " s")
+        if cf.poll() is None:
+            cf.kill()
+    t0 = clock(); n = count()
+    while n and clock() - t0 < INFLIGHT_WAIT:
+        sleep(1); keep(); n = count()
+    log("Drain: in-flight requests at exit: " + str(n if n is not None else "unknown") + " after " + str(int(clock() - t0)) + " s")
+    if procs:
+        try:
+            procs[0].terminate(); procs[0].wait(timeout=10)
+        except Exception:
+            pass
+    poll({"done": True, "end": end})
+    return "Drained"
 
 
 def claim(body, ask=post, sleep=time.sleep):
@@ -92,14 +164,14 @@ def claim(body, ask=post, sleep=time.sleep):
     for attempt in range(4):
         try:
             answer = ask("/sweep/claim", body)
-            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor"))}
+            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor")), "until": answer.get("until")}
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404, 409):
-                return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False}
+                return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False, "until": None}
         except Exception:
             pass
         sleep(5 * (attempt + 1))
-    return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False}
+    return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False, "until": None}
 
 
 def _status(url):
@@ -138,7 +210,7 @@ def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")
         keys = work / "proxy-keys.json"; keys.write_text(json.dumps(fetch_keys()))
         procs.append(subprocess.Popen([str(work / "relay-proxy")], env={**os.environ, "PROXY_PORT": "8787", "PROXY_KEYS_FILE": str(keys), "USAGE_FILE": str(work / "usage.json")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         print("::add-mask::" + info["token"], flush=True)
-        procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:" + METRICS_PORT, "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "--grace-period", CLOUDFLARED_GRACE, "--metrics", "127.0.0.1:" + METRICS_PORT, "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         log("Tunnel up: " + info["host"])
     except Exception as error:
         log("Tunnel not started: " + type(error).__name__)
@@ -192,7 +264,7 @@ def main():
         raise ValueError("bad inputs")
     region = imds_region()
     log("Sweep " + run + " thread " + thread + " link " + link + " region " + (region or "unknown"))
-    answer = claim({"id": run, "thread": int(thread), "link": int(link), "region": region})
+    answer = claim({"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2})
     set_output(answer["more"] and not answer["hold"])   # a miss goes on to the next link; a held region or a refusal ends the chain
     if not answer["hold"]:
         log("Region not wanted: " + ("next link" if answer["more"] else "chain ends"))
@@ -211,9 +283,9 @@ def main():
             ready = True
             log("Successor up: reporting ready")
         log("Region wanted: holding" + (" (successor)" if answer["successor"] else ""))
-        outcome = hold(hid, ready=ready)
+        outcome = hold(hid, ready=ready, until=answer.get("until"), drain=lambda end: drain_node(hid, tunnel, end))
         log("Hold over: " + outcome)
-        if outcome == "Ended" and tunnel:
+        if outcome == "Ended" and tunnel:   # the relay ended us (stopped, or a legacy handover)
             time.sleep(DRAIN_SECONDS)   # drain: let requests already in flight finish before the proxy goes
         return 0
     finally:

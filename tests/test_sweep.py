@@ -22,9 +22,9 @@ class Clock:
 class SweepTests(unittest.TestCase):
     def test_claim_answers(self):
         got = sweep.claim({}, ask=lambda p, b: {"hold": True, "hid": "h"}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": True, "more": False, "hid": "h", "tunnel": None, "successor": False})
+        self.assertEqual(got, {"hold": True, "more": False, "hid": "h", "tunnel": None, "successor": False, "until": None})
         got = sweep.claim({}, ask=lambda p, b: {"hold": False, "more": True}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": False, "more": True, "hid": None, "tunnel": None, "successor": False})
+        self.assertEqual(got, {"hold": False, "more": True, "hid": None, "tunnel": None, "successor": False, "until": None})
 
     def test_claim_refusal_is_not_retried_but_network_errors_are(self):
         calls = []
@@ -89,6 +89,50 @@ class SweepTests(unittest.TestCase):
     def test_hold_deadline(self):
         c = Clock()
         self.assertEqual(sweep.hold("h", ask=lambda p, b: {"action": "hold"}, sleep=c.sleep, clock=c.now), "Deadline")
+
+    def test_self_drain_when_a_peer_is_connected(self):
+        c = Clock(); drained = []; sent = []
+        def ask(p, b):
+            sent.append(b); return {"action": "hold", "peers": 1}
+        out = sweep.hold("h", ask=ask, sleep=c.sleep, clock=c.now, until=100_000, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")
+        self.assertEqual((out, drained), ("Drained", ["hold done"]))
+        self.assertTrue(all(b.get("v") == 2 for b in sent))
+        self.assertGreaterEqual(c.t, 100)          # not before the mark
+        self.assertLess(c.t, 100 + sweep.POLL_SECONDS + 1)
+
+    def test_sole_connector_serves_on_then_drains_without_successor(self):
+        c = Clock(); drained = []
+        out = sweep.hold("h", ask=lambda p, b: {"action": "hold", "peers": 0}, sleep=c.sleep, clock=c.now, until=100_000, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")
+        self.assertEqual((out, drained), ("Drained", ["drained without successor"]))
+        self.assertGreaterEqual(c.t, 100 + sweep.DEFER_SECONDS)
+        self.assertLess(c.t, 100 + sweep.DEFER_SECONDS + sweep.DEFER_CHECK_SECONDS + sweep.POLL_SECONDS)
+
+    def test_sole_connector_drains_as_soon_as_a_successor_connects(self):
+        c = Clock(); drained = []
+        def ask(p, b):
+            return {"action": "hold", "peers": 1 if c.t >= 100 + 600 else 0}
+        out = sweep.hold("h", ask=ask, sleep=c.sleep, clock=c.now, until=100_000, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")
+        self.assertEqual(drained, ["hold done"]); self.assertLess(c.t, 100 + 600 + sweep.DEFER_CHECK_SECONDS + sweep.POLL_SECONDS)
+
+    def test_drain_order_cloudflared_exits_then_inflight_zero_then_hold_closed(self):
+        class Proc:
+            def __init__(self, name, log): self.name, self.log, self.alive = name, log, True
+            def send_signal(self, s): self.log.append(self.name + " SIGTERM")
+            def poll(self): return None if self.alive else 0
+            def terminate(self): self.log.append(self.name + " terminate"); self.alive = False
+            def wait(self, timeout=None): pass
+            def kill(self): self.alive = False
+        log = []; c = Clock(); proxy, cf = Proc("proxy", log), Proc("cf", log)
+        real_sleep = c.sleep; counts = iter([2, 1, 0])
+        def sleep(s):
+            real_sleep(s)
+            if c.t >= 6: cf.alive = False
+        sent = []
+        def ask(p, b): sent.append(b); return {}
+        out = sweep.drain_node("h", [proxy, cf], "hold done", ask=ask, sleep=sleep, clock=c.now, count=lambda: next(counts))
+        self.assertEqual(out, "Drained"); self.assertEqual(log, ["cf SIGTERM", "proxy terminate"])
+        self.assertEqual(sent[0], {"hid": "h", "v": 2, "drain": True}); self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done"})
+        self.assertGreaterEqual(c.t, 6)
 
 
 if __name__ == "__main__":

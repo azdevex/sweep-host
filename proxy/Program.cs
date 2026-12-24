@@ -4,13 +4,21 @@ using Org.BouncyCastle.Math.EC.Rfc8032;
 // relay-proxy: forwards /p/<url-encoded target> to any address, authorised by a short-lived Ed25519-signed token
 // (payload.sig, both base64url; payload = {"kid","exp",...}). Holds public keys only. Bodies stream both ways.
 var keys = LoadKeys();
+var statusPort = int.Parse(Environment.GetEnvironmentVariable("STATUS_PORT") ?? "8788");   // loopback only; cloudflared forwards to PROXY_PORT, so this port is not reachable through the tunnel
 var b = WebApplication.CreateSlimBuilder(args);
-b.WebHost.ConfigureKestrel(o => { o.Limits.MaxRequestBodySize = null; o.ListenLocalhost(int.Parse(Environment.GetEnvironmentVariable("PROXY_PORT") ?? "8787")); });
+b.WebHost.ConfigureKestrel(o => { o.Limits.MaxRequestBodySize = null; o.ListenLocalhost(int.Parse(Environment.GetEnvironmentVariable("PROXY_PORT") ?? "8787")); o.ListenLocalhost(statusPort); });
 b.Logging.ClearProviders();   // never log paths or queries: they can carry the token
 var app = b.Build();
 var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = Timeout.InfiniteTimeSpan };
 string[] hop = { "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "host", "authorization" };
 
+// In-flight requests (headers in, response not yet fully written): the drain waits for this to reach 0. Asked on the status port only; the same path on the tunnel port is a 404.
+app.Use(async (c, next) =>
+{
+    if (c.Connection.LocalPort == statusPort) { if (c.Request.Path == "/_inflight") await c.Response.WriteAsync(Interlocked.Read(ref Program.InFlight).ToString()); else c.Response.StatusCode = 404; return; }
+    Interlocked.Increment(ref Program.InFlight);
+    try { await next(); } finally { Interlocked.Decrement(ref Program.InFlight); }
+});
 app.MapGet("/healthz", () => "ok");
 app.Map("/p/{**target}", async (HttpContext c) =>
 {
@@ -62,6 +70,7 @@ static Dictionary<string, byte[]> LoadKeys()
 
 public static partial class Program
 {
+    public static long InFlight;
     public static byte[] B64(string s) { s = s.Replace('-', '+').Replace('_', '/'); return Convert.FromBase64String(s.PadRight((s.Length + 3) / 4 * 4, '=')); }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> pubCache = new();   // kid -> public key, parsed once
