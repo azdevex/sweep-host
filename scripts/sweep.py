@@ -86,14 +86,49 @@ def claim(body, ask=post, sleep=time.sleep):
     for attempt in range(4):
         try:
             answer = ask("/sweep/claim", body)
-            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid")}
+            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel")}
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404, 409):
-                return {"hold": False, "more": False, "hid": None}
+                return {"hold": False, "more": False, "hid": None, "tunnel": None}
         except Exception:
             pass
         sleep(5 * (attempt + 1))
-    return {"hold": False, "more": False, "hid": None}
+    return {"hold": False, "more": False, "hid": None, "tunnel": None}
+
+
+def fetch_keys(url="https://runner-relay.ref12cf.workers.dev/sts/keys"):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "sweep-host"}), timeout=15) as r:
+        return json.load(r)["keys"]
+
+
+def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")):
+    """Proxy (release binary) + cloudflared with the connector token. Returns the processes to stop later; any failure only means no tunnel."""
+    procs = []
+    try:
+        work = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
+        subprocess.run(["sh", str(Path(__file__).with_name("fetch-proxy.sh")), repo, str(work / "relay-proxy")], check=True, timeout=120)
+        subprocess.run(["curl", "-fsSL", "-o", str(work / "cloudflared"), "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True, timeout=120)
+        os.chmod(work / "cloudflared", 0o755)
+        keys = work / "proxy-keys.json"; keys.write_text(json.dumps(fetch_keys()))
+        procs.append(subprocess.Popen([str(work / "relay-proxy")], env={**os.environ, "PROXY_PORT": "8787", "PROXY_KEYS_FILE": str(keys)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        print("::add-mask::" + info["token"], flush=True)
+        procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        log("Tunnel up: " + info["host"])
+    except Exception as error:
+        log("Tunnel not started: " + type(error).__name__)
+        stop_tunnel(procs); procs = []
+    return procs
+
+
+def stop_tunnel(procs):
+    for p in procs:
+        try:
+            p.terminate(); p.wait(timeout=10)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
 
 
 def start_heartbeat(hid):
@@ -138,12 +173,14 @@ def main():
         return 0
     hid = answer["hid"]
     heartbeat, outcome = start_heartbeat(hid) if hid else None, "Error"
+    tunnel = start_tunnel(answer["tunnel"]) if answer.get("tunnel") else []
     try:
         log("Region wanted: holding")
         outcome = hold(hid)
         log("Hold over: " + outcome)
         return 0
     finally:
+        stop_tunnel(tunnel)
         stop_heartbeat(heartbeat, outcome)
 
 

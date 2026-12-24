@@ -22,9 +22,9 @@ class Clock:
 class SweepTests(unittest.TestCase):
     def test_claim_answers(self):
         got = sweep.claim({}, ask=lambda p, b: {"hold": True, "hid": "h"}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": True, "more": False, "hid": "h"})
+        self.assertEqual(got, {"hold": True, "more": False, "hid": "h", "tunnel": None})
         got = sweep.claim({}, ask=lambda p, b: {"hold": False, "more": True}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": False, "more": True, "hid": None})
+        self.assertEqual(got, {"hold": False, "more": True, "hid": None, "tunnel": None})
 
     def test_claim_refusal_is_not_retried_but_network_errors_are(self):
         calls = []
