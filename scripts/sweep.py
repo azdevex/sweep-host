@@ -14,9 +14,10 @@ from pathlib import Path
 RELAY = "https://runner-relay.ref12cf.workers.dev"
 IMDS = "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
 POLL_SECONDS = 20
-MAX_SECONDS = 325 * 60
+MAX_SECONDS = 350 * 60
 MAX_POLL_FAILURES = 9
 DRAIN_SECONDS = 10
+METRICS_PORT = "20241"
 
 
 def log(text):
@@ -101,18 +102,19 @@ def claim(body, ask=post, sleep=time.sleep):
     return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False}
 
 
-def tunnel_reachable(host, tries=45, sleep=time.sleep, fetch=None):
-    """The tunnel answers from the public name: the proxy refuses an unsigned request with 401 (nothing else means it is up)."""
+def _status(url):
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "sweep-host"}), timeout=5).status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def tunnel_ready(tries=45, sleep=time.sleep, status=_status):
+    """This node is a working connector: the local proxy refuses an unsigned request (401) and cloudflared reports a live connection to the edge (/ready 200).
+    Checked locally on purpose: the public name may still be answered by the old holder's connector."""
     for _ in range(tries):
         try:
-            if fetch:
-                code = fetch(host)
-            else:
-                try:
-                    code = urllib.request.urlopen(urllib.request.Request("https://" + host + "/", headers={"User-Agent": "sweep-host"}), timeout=10).status
-                except urllib.error.HTTPError as error:
-                    code = error.code
-            if code == 401:
+            if status("http://127.0.0.1:8787/") == 401 and status("http://127.0.0.1:" + METRICS_PORT + "/ready") == 200:
                 return True
         except Exception:
             pass
@@ -136,7 +138,7 @@ def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")
         keys = work / "proxy-keys.json"; keys.write_text(json.dumps(fetch_keys()))
         procs.append(subprocess.Popen([str(work / "relay-proxy")], env={**os.environ, "PROXY_PORT": "8787", "PROXY_KEYS_FILE": str(keys)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         print("::add-mask::" + info["token"], flush=True)
-        procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        procs.append(subprocess.Popen([str(work / "cloudflared"), "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:" + METRICS_PORT, "run", "--token", info["token"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         log("Tunnel up: " + info["host"])
     except Exception as error:
         log("Tunnel not started: " + type(error).__name__)
@@ -201,8 +203,8 @@ def main():
     try:
         ready = False
         if answer["successor"]:
-            # a successor reports ready only when it is fully up: heartbeat, and the proxy + tunnel when tunnels are on (reachable by name)
-            if answer.get("tunnel") and not (tunnel and tunnel_reachable(answer["tunnel"]["host"])):
+            # a successor reports ready only when it is fully up: heartbeat, and when tunnels are on the proxy and its connector on the slot's tunnel (it joins as a second connector)
+            if answer.get("tunnel") and not (tunnel and tunnel_ready()):
                 log("Successor not ready: tunnel did not come up; leaving the old holder in place")
                 outcome = "NotReady"
                 return 0

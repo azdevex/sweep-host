@@ -62,10 +62,14 @@ class SweepTests(unittest.TestCase):
         sweep.hold("h", ask=lambda p, b: (plain.append(b), {"action": "end"})[1], sleep=c.sleep, clock=c.now)
         self.assertEqual(plain, [{"hid": "h"}])
 
-    def test_tunnel_reachable_needs_the_proxy_401(self):
-        codes = iter([530, 502, 401])
-        self.assertTrue(sweep.tunnel_reachable("relay-x.ref12.dev", sleep=lambda s: None, fetch=lambda h: next(codes)))
-        self.assertFalse(sweep.tunnel_reachable("relay-x.ref12.dev", tries=3, sleep=lambda s: None, fetch=lambda h: 530))
+    def test_tunnel_ready_needs_the_local_proxy_401_and_a_connected_cloudflared(self):
+        answers = {"http://127.0.0.1:8787/": iter([None, 401, 401]), "http://127.0.0.1:20241/ready": iter([503, 200])}
+        def status(url):
+            v = next(answers[url]); 
+            if v is None: raise OSError()
+            return v
+        self.assertTrue(sweep.tunnel_ready(sleep=lambda s: None, status=status))
+        self.assertFalse(sweep.tunnel_ready(tries=3, sleep=lambda s: None, status=lambda u: 503))
 
     def test_hold_tolerates_blips_then_lets_go(self):
         c = Clock()

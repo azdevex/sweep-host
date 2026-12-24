@@ -40,7 +40,7 @@ jobs:
 LINK = """  link%(i)d:
 %(needs)s    if: ${{ %(cond)s }}
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 355
     outputs:
       hasmorejobs: ${{ steps.sweep.outputs.hasmorejobs }}
     steps:
