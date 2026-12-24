@@ -1,0 +1,101 @@
+"""Host-job heartbeat for the runner relay. A small standalone process the host starts before the JIT runner.
+It POSTs to the Worker at start, every 60 s, and once more at exit (stdin closed or SIGTERM/SIGINT).
+Auth is the host job's GitHub OIDC token (no secrets). Region comes from Azure IMDS (2 s timeout; null if unavailable).
+Every failure is a warning only: this process never fails or slows the host job, and prints no private names (the opaque id only)."""
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import urllib.parse
+import urllib.request
+
+RELAY = os.environ.get("RELAY_URL") or "https://runner-relay.ref12cf.workers.dev"
+IMDS = os.environ.get("IMDS_URL") or "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
+INTERVAL = float(os.environ.get("RELAY_HEARTBEAT_INTERVAL") or 60)
+warned = [0]
+
+
+def warn(text):
+    warned[0] += 1
+    if warned[0] <= 3 or warned[0] % 20 == 0:  # first few, then sparse: no log flood on a long outage
+        print("::warning::relay heartbeat: " + text, flush=True)
+
+
+def imds():
+    """(region, vm_size) from Azure IMDS, or (None, None). Never raises."""
+    try:
+        req = urllib.request.Request(IMDS, headers={"Metadata": "true"})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            c = json.load(r).get("compute", {})
+        return (str(c.get("location") or "").lower() or None), (str(c.get("vmSize") or "") or None)
+    except Exception:
+        return None, None
+
+
+def oidc_token():
+    url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=" + urllib.parse.quote(RELAY, safe="")
+    req = urllib.request.Request(url, headers={"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        token = json.load(r)["value"]
+    print("::add-mask::" + token, flush=True)
+    return token
+
+
+def beat(relay_id, region, vm_size, ended=False, reason=None):
+    """One POST. Returns True on success; any failure is a warning."""
+    try:
+        body = {"id": relay_id, "region": region, "vm_size": vm_size}
+        if ended:
+            body.update(ended=True, reason=reason)
+        req = urllib.request.Request(RELAY + "/heartbeat", data=json.dumps(body).encode(), headers={
+            "Authorization": "Bearer " + oidc_token(), "Content-Type": "application/json", "User-Agent": "relay-heartbeat"})
+        with urllib.request.urlopen(req, timeout=10):
+            return True
+    except Exception as error:
+        warn("%s (job unaffected)" % (("HTTP %d" % error.code) if hasattr(error, "code") else type(error).__name__))
+        return False
+
+
+def main():
+    relay_id = os.environ.get("RELAY_ID", "")
+    if not re.fullmatch(r"[0-9a-f]{24}", relay_id):
+        warn("no valid relay id; heartbeat disabled")
+        return 0
+    stop = threading.Event()
+    reason = ["exit"]
+
+    def watch_stdin():  # the host writes the outcome, then closes our stdin (or dies, which closes it too)
+        try:
+            line = sys.stdin.readline().strip()
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", line):
+                reason[0] = line
+        except Exception:
+            pass
+        stop.set()
+
+    threading.Thread(target=watch_stdin, daemon=True).start()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, lambda *_: stop.set())
+        except Exception:
+            pass
+    region, vm = imds()
+    tries = 0
+    beat(relay_id, region, vm)
+    while not stop.wait(INTERVAL):
+        if region is None and tries < 3:  # IMDS may have been slow at boot; non-Azure hosts give up after a few tries
+            tries += 1
+            region, vm = imds()
+        beat(relay_id, region, vm)
+    beat(relay_id, region, vm, ended=True, reason=reason[0])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BaseException as error:  # never fail the host
+        print("::warning::relay heartbeat stopped: " + type(error).__name__, flush=True)
+        sys.exit(0)

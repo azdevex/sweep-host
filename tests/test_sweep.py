@@ -1,0 +1,73 @@
+import importlib.util
+import unittest
+import urllib.error
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("sweep", Path(__file__).parent.parent / "scripts" / "sweep.py")
+sweep = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sweep)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class SweepTests(unittest.TestCase):
+    def test_claim_answers(self):
+        got = sweep.claim({}, ask=lambda p, b: {"hold": True, "hid": "h"}, sleep=lambda s: None)
+        self.assertEqual(got, {"hold": True, "more": False, "hid": "h"})
+        got = sweep.claim({}, ask=lambda p, b: {"hold": False, "more": True}, sleep=lambda s: None)
+        self.assertEqual(got, {"hold": False, "more": True, "hid": None})
+
+    def test_claim_refusal_is_not_retried_but_network_errors_are(self):
+        calls = []
+
+        def refuse(p, b):
+            calls.append(1)
+            raise urllib.error.HTTPError("u", 409, "x", {}, None)
+        self.assertEqual(sweep.claim({}, ask=refuse, sleep=lambda s: None)["more"], False)
+        self.assertEqual(len(calls), 1)
+        flaky = iter([OSError(), {"hold": True, "hid": "h"}])
+
+        def ask(p, b):
+            v = next(flaky)
+            if isinstance(v, Exception):
+                raise v
+            return v
+        self.assertTrue(sweep.claim({}, ask=ask, sleep=lambda s: None)["hold"])
+
+    def test_hold_until_end(self):
+        c = Clock()
+        answers = iter([{"action": "hold"}] * 3 + [{"action": "end"}])
+        self.assertEqual(sweep.hold("h", ask=lambda p, b: next(answers), sleep=c.sleep, clock=c.now), "Ended")
+        self.assertEqual(c.t, 4 * sweep.POLL_SECONDS)
+
+    def test_hold_tolerates_blips_then_lets_go(self):
+        c = Clock()
+
+        def down(p, b):
+            raise OSError()
+        self.assertEqual(sweep.hold("h", ask=down, sleep=c.sleep, clock=c.now), "Lost")
+        blip = iter([OSError(), {"action": "hold"}, {"action": "end"}])
+
+        def ask(p, b):
+            v = next(blip)
+            if isinstance(v, Exception):
+                raise v
+            return v
+        self.assertEqual(sweep.hold("h", ask=ask, sleep=Clock().sleep, clock=Clock().now), "Ended")
+
+    def test_hold_deadline(self):
+        c = Clock()
+        self.assertEqual(sweep.hold("h", ask=lambda p, b: {"action": "hold"}, sleep=c.sleep, clock=c.now), "Deadline")
+
+
+if __name__ == "__main__":
+    unittest.main()
