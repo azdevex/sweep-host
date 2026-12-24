@@ -23,5 +23,40 @@ class UsageDelta(unittest.TestCase):
         self.assertEqual(hb.usage_delta(), {})
 
 
+class TrafficDelta(unittest.TestCase):
+    def serve(self, payloads):
+        import http.server, threading
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                body = json.dumps(payloads.pop(0) if len(payloads) > 1 else payloads[0]).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        s = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+        hb.STATUS_URL = "http://127.0.0.1:%d/_traffic" % s.server_port
+        return s
+
+    def test_reports_the_difference_since_the_last_good_beat_and_in_flight_now(self):
+        hb.tsent.clear()
+        s = self.serve([{"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3}, {"fwd": 14, "r401": 2, "r400": 1, "c2u": 700, "u2c": 9900, "inflight": 0}])
+        d1 = hb.traffic_delta(); t1 = d1.pop("_totals")
+        self.assertEqual(d1, {"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3})
+        hb.tsent.update(t1)                                    # the beat succeeded
+        d2 = hb.traffic_delta(); d2.pop("_totals")
+        self.assertEqual(d2, {"fwd": 4, "r401": 0, "r400": 0, "c2u": 200, "u2c": 900, "inflight": 0})
+        s.shutdown()
+
+    def test_a_failed_beat_carries_the_counts_to_the_next(self):
+        hb.tsent.clear()
+        s = self.serve([{"fwd": 5, "r401": 0, "r400": 0, "c2u": 1, "u2c": 2, "inflight": 1}, {"fwd": 8, "r401": 0, "r400": 0, "c2u": 4, "u2c": 6, "inflight": 1}])
+        hb.traffic_delta()                                     # not recorded: the POST failed
+        d = hb.traffic_delta(); d.pop("_totals")
+        self.assertEqual((d["fwd"], d["c2u"], d["u2c"]), (8, 4, 6))
+        s.shutdown()
+
+    def test_no_proxy_means_no_traffic_field(self):
+        hb.STATUS_URL = "http://127.0.0.1:1/_traffic"
+        self.assertIsNone(hb.traffic_delta())
+
+
 if __name__ == "__main__":
     unittest.main()

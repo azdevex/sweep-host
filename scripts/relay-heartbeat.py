@@ -65,6 +65,25 @@ def usage_delta():
         return {}
 
 
+STATUS_URL = os.environ.get("TRAFFIC_URL") or "http://127.0.0.1:" + (os.environ.get("STATUS_PORT") or "8788") + "/_traffic"
+tsent = {}  # counter -> total already reported (the proxy's counters are cumulative since it started)
+COUNTERS = ("fwd", "r401", "r400", "c2u", "u2c")
+
+
+def traffic_delta():
+    """Counts since the last successful beat, from the proxy's loopback status port: forwarded and rejected (401/400) requests started,
+    bytes client-to-upstream and upstream-to-client, and the in-flight count right now. Counts only, no paths, queries or targets. None when the proxy does not answer."""
+    try:
+        with urllib.request.urlopen(STATUS_URL, timeout=2) as r:
+            now = json.load(r)
+        out = {k: max(0, int(now.get(k, 0)) - tsent.get(k, 0)) for k in COUNTERS}
+        out["inflight"] = max(0, int(now.get("inflight", 0)))
+        out["_totals"] = {k: int(now.get(k, 0)) for k in COUNTERS}
+        return out
+    except Exception:
+        return None
+
+
 def beat(relay_id, region, vm_size, ended=False, reason=None):
     """One POST. Returns True on success; any failure is a warning."""
     try:
@@ -72,11 +91,17 @@ def beat(relay_id, region, vm_size, ended=False, reason=None):
         delta = usage_delta()
         if delta:
             body["usage"] = delta
+        tr = traffic_delta()
+        if tr:
+            totals = tr.pop("_totals")
+            body["traffic"] = tr
         if ended:
             body.update(ended=True, reason=reason)
         req = urllib.request.Request(RELAY + "/heartbeat", data=json.dumps(body).encode(), headers={
             "Authorization": "Bearer " + oidc_token(), "Content-Type": "application/json", "User-Agent": "relay-heartbeat"})
         with urllib.request.urlopen(req, timeout=10):
+            if tr:
+                tsent.update(totals)
             for sub, (n, b) in delta.items():
                 o = sent.setdefault(sub, [0, 0]); o[0] += n; o[1] += b
             return True

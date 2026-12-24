@@ -1,21 +1,34 @@
+using System.Net;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using Org.BouncyCastle.Math.EC.Rfc8032;
+using Yarp.ReverseProxy.Forwarder;
 
 // relay-proxy: forwards /p/<url-encoded target> to any address, authorised by a short-lived Ed25519-signed token
-// (payload.sig, both base64url; payload = {"kid","exp",...}). Holds public keys only. Bodies stream both ways.
+// (payload.sig, both base64url; payload = {"kid","exp",...}). Holds public keys only. YARP's direct forwarder does the
+// forwarding (headers, streaming both ways, WebSockets); we only decide whether to forward and where.
 var keys = LoadKeys();
 var statusPort = int.Parse(Environment.GetEnvironmentVariable("STATUS_PORT") ?? "8788");   // loopback only; cloudflared forwards to PROXY_PORT, so this port is not reachable through the tunnel
 var b = WebApplication.CreateSlimBuilder(args);
 b.WebHost.ConfigureKestrel(o => { o.Limits.MaxRequestBodySize = null; o.ListenLocalhost(int.Parse(Environment.GetEnvironmentVariable("PROXY_PORT") ?? "8787")); o.ListenLocalhost(statusPort); });
 b.Logging.ClearProviders();   // never log paths or queries: they can carry the token
+b.Services.AddHttpForwarder();
 var app = b.Build();
-var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = Timeout.InfiniteTimeSpan };
-string[] hop = { "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "host", "authorization" };
+var forwarder = app.Services.GetRequiredService<IHttpForwarder>();
+var invoker = new HttpMessageInvoker(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None, UseCookies = false, ActivityHeadersPropagator = null, ConnectTimeout = TimeSpan.FromSeconds(15), PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
+var cfg = new ForwarderRequestConfig { ActivityTimeout = TimeSpan.FromHours(2), Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionOrLower };
 
-// In-flight requests (headers in, response not yet fully written): the drain waits for this to reach 0. Asked on the status port only; the same path on the tunnel port is a 404.
+// Status port (loopback only; the same paths on the tunnel port are a 404): /_inflight for the drain, /_traffic for the heartbeat.
+// In-flight = headers in, response not yet fully written; an open WebSocket counts until it closes.
 app.Use(async (c, next) =>
 {
-    if (c.Connection.LocalPort == statusPort) { if (c.Request.Path == "/_inflight") await c.Response.WriteAsync(Interlocked.Read(ref Program.InFlight).ToString()); else c.Response.StatusCode = 404; return; }
+    if (c.Connection.LocalPort == statusPort)
+    {
+        if (c.Request.Path == "/_inflight") await c.Response.WriteAsync(Interlocked.Read(ref Program.InFlight).ToString());
+        else if (c.Request.Path == "/_traffic") { c.Response.ContentType = "application/json"; await c.Response.WriteAsync(Program.TrafficJson()); }
+        else c.Response.StatusCode = 404;
+        return;
+    }
     Interlocked.Increment(ref Program.InFlight);
     try { await next(); } finally { Interlocked.Decrement(ref Program.InFlight); }
 });
@@ -27,7 +40,7 @@ app.Map("/p/{**target}", async (HttpContext c) =>
     var auth = c.Request.Headers.Authorization.ToString();
     if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) tok = auth[7..].Trim();
     var sub = CheckSub(tok, keys, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-    if (sub is null) { c.Response.StatusCode = 401; return; }
+    if (sub is null) { Interlocked.Increment(ref Program.Rej401); c.Response.StatusCode = 401; return; }
     var use = Usage.GetOrAdd(sub, _ => new long[2]);
     Interlocked.Increment(ref use[0]);                                  // requests by caller: counts only, never a URL
 
@@ -35,27 +48,17 @@ app.Map("/p/{**target}", async (HttpContext c) =>
     var target = Uri.UnescapeDataString(raw.TrimStart('/'));
     var rest = string.Join("&", c.Request.QueryString.Value?.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Where(x => !x.StartsWith("relay_sig=")) ?? Array.Empty<string>());
     if (rest.Length > 0) target += (target.Contains('?') ? "&" : "?") + rest;
-    if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { c.Response.StatusCode = 400; return; }
+    if (target.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) target = "http://" + target[5..];
+    else if (target.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) target = "https://" + target[6..];
+    if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { Interlocked.Increment(ref Program.Rej400); c.Response.StatusCode = 400; return; }
+    Interlocked.Increment(ref Program.Fwd);
 
-    using var req = new HttpRequestMessage(new HttpMethod(c.Request.Method), uri);
-    if (c.Request.ContentLength > 0 || c.Request.Headers.ContainsKey("Transfer-Encoding")) req.Content = new StreamContent(c.Request.Body);
-    foreach (var h in c.Request.Headers)
-    {
-        if (hop.Contains(h.Key.ToLowerInvariant())) continue;
-        if (!req.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray())) req.Content?.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray());
-    }
-    HttpResponseMessage res;
-    try { res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, c.RequestAborted); }
-    catch (Exception) when (!c.RequestAborted.IsCancellationRequested) { c.Response.StatusCode = 502; return; }
-    using (res)
-    {
-        c.Response.StatusCode = (int)res.StatusCode;
-        foreach (var h in res.Headers.Concat(res.Content.Headers)) if (!hop.Contains(h.Key.ToLowerInvariant())) c.Response.Headers[h.Key] = h.Value.ToArray();
-        await using var src = await res.Content.ReadAsStreamAsync(c.RequestAborted);
-        var buf = new byte[81920]; int n;
-        try { while ((n = await src.ReadAsync(buf, c.RequestAborted)) > 0) { await c.Response.Body.WriteAsync(buf.AsMemory(0, n), c.RequestAborted); Interlocked.Add(ref use[1], n); } }
-        catch (OperationCanceledException) { }                          // client left: the bytes already sent stay counted
-    }
+    // Count the bytes as they flow in each direction (an open WebSocket included), not at the end.
+    c.Request.Body = new CountingStream(c.Request.Body, n => Interlocked.Add(ref Program.C2U, n), null);
+    c.Response.Body = new CountingStream(c.Response.Body, null, n => { Interlocked.Add(ref Program.U2C, n); Interlocked.Add(ref use[1], n); });
+    var up = c.Features.Get<IHttpUpgradeFeature>();
+    if (up is { IsUpgradableRequest: true }) c.Features.Set<IHttpUpgradeFeature>(new CountingUpgrade(up, n => Interlocked.Add(ref Program.C2U, n), n => { Interlocked.Add(ref Program.U2C, n); Interlocked.Add(ref use[1], n); }));
+    await forwarder.SendAsync(c, uri.GetLeftPart(UriPartial.Authority), invoker, cfg, new TargetTransformer(uri));   // errors answer 502/504 by themselves
 });
 var usageFile = Environment.GetEnvironmentVariable("USAGE_FILE");   // cumulative {sub:[requests,bytes]}, rewritten every 5 s; the heartbeat reads it (no HTTP endpoint: the tunnel forwards every path)
 if (usageFile is not null) _ = Task.Run(async () => { while (true) { await Task.Delay(5000); try { File.WriteAllText(usageFile + ".tmp", JsonSerializer.Serialize(Usage.ToDictionary(k => k.Key, k => new[] { Interlocked.Read(ref k.Value[0]), Interlocked.Read(ref k.Value[1]) }))); File.Move(usageFile + ".tmp", usageFile, true); } catch { } } });
@@ -70,7 +73,9 @@ static Dictionary<string, byte[]> LoadKeys()
 
 public static partial class Program
 {
-    public static long InFlight;
+    public static long InFlight, Fwd, Rej401, Rej400, C2U, U2C;
+    // Cumulative traffic counters since the proxy started (the heartbeat sends the difference since its last beat). Counts only: no paths, queries or targets.
+    public static string TrafficJson() => $"{{\"fwd\":{Interlocked.Read(ref Fwd)},\"r401\":{Interlocked.Read(ref Rej401)},\"r400\":{Interlocked.Read(ref Rej400)},\"c2u\":{Interlocked.Read(ref C2U)},\"u2c\":{Interlocked.Read(ref U2C)},\"inflight\":{Interlocked.Read(ref InFlight)}}}";
     public static byte[] B64(string s) { s = s.Replace('-', '+').Replace('_', '/'); return Convert.FromBase64String(s.PadRight((s.Length + 3) / 4 * 4, '=')); }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> pubCache = new();   // kid -> public key, parsed once
@@ -95,4 +100,36 @@ public static partial class Program
         }
         catch { return null; }
     }
+}
+
+/// Sends the request to the target URI; Host and Authorization are dropped (the token is ours, the host is the target's).
+sealed class TargetTransformer(Uri uri) : HttpTransformer
+{
+    public override async ValueTask TransformRequestAsync(HttpContext c, HttpRequestMessage req, string destinationPrefix, CancellationToken ct)
+    {
+        await base.TransformRequestAsync(c, req, destinationPrefix, ct);
+        req.RequestUri = uri; req.Headers.Host = null; req.Headers.Remove("Authorization");
+    }
+}
+
+/// Passes a stream through and reports the byte counts of each read (client to upstream) and write (upstream to client).
+sealed class CountingStream(Stream inner, Action<long>? onRead, Action<long>? onWrite) : Stream
+{
+    public override bool CanRead => inner.CanRead; public override bool CanSeek => false; public override bool CanWrite => inner.CanWrite;
+    public override long Length => throw new NotSupportedException(); public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => inner.Flush(); public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+    public override int Read(byte[] buffer, int offset, int count) { var n = inner.Read(buffer, offset, count); if (n > 0) onRead?.Invoke(n); return n; }
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) { var n = await inner.ReadAsync(buffer, ct); if (n > 0) onRead?.Invoke(n); return n; }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+    public override void Write(byte[] buffer, int offset, int count) { inner.Write(buffer, offset, count); onWrite?.Invoke(count); }
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { await inner.WriteAsync(buffer, ct); onWrite?.Invoke(buffer.Length); }
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException(); public override void SetLength(long value) => throw new NotSupportedException();
+}
+
+/// Wraps the connection upgrade so the duplex stream of a WebSocket counts its bytes while it is open.
+sealed class CountingUpgrade(IHttpUpgradeFeature inner, Action<long> onRead, Action<long> onWrite) : IHttpUpgradeFeature
+{
+    public bool IsUpgradableRequest => inner.IsUpgradableRequest;
+    public async Task<Stream> UpgradeAsync() => new CountingStream(await inner.UpgradeAsync(), onRead, onWrite);
 }

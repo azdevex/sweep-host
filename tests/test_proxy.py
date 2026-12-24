@@ -1,0 +1,232 @@
+"""Integration tests of the relay proxy (proxy/Program.cs): the real binary, a local upstream, signed tokens.
+Needs the .NET SDK; skipped when it is not there. The proxy is built once (Debug) and run as a child process."""
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Upstream(BaseHTTPRequestHandler):
+    seen = []
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        Upstream.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            return self.websocket()
+        body = bytes(range(256)) * 40
+        rng = self.headers.get("Range")
+        if rng and rng.startswith("bytes="):
+            a, _, e = rng[6:].partition("-")
+            part = body[int(a):int(e) + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %s-%s/%d" % (a, e, len(body)))
+            self.send_header("X-Upstream", "yes")
+            self.send_header("Content-Length", str(len(part)))
+            self.end_headers()
+            self.wfile.write(part)
+            return
+        if self.path.startswith("/slow"):
+            self.send_response(200); self.send_header("Content-Length", "20000"); self.end_headers()
+            self.wfile.write(b"x" * 10000); self.wfile.flush(); time.sleep(1.5); self.wfile.write(b"y" * 10000)
+            return
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+    def websocket(self):
+        key = self.headers["Sec-WebSocket-Key"]
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket"); self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode())
+        self.end_headers(); self.wfile.flush()
+        sock = self.connection
+        try:
+            while True:
+                op, payload = read_frame(sock)
+                if op == 8:
+                    sock.sendall(bytes([0x88, 0])); break
+                sock.sendall(bytes([0x80 | op, len(payload)]) + payload)   # server frames are unmasked
+        except Exception:
+            pass
+        self.close_connection = True
+
+
+def read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        c = sock.recv(n - len(buf))
+        if not c:
+            raise EOFError
+        buf += c
+    return buf
+
+
+def read_frame(sock):
+    h = read_exact(sock, 2); op = h[0] & 15; n = h[1] & 127; masked = h[1] & 128
+    mask = read_exact(sock, 4) if masked else b""
+    data = read_exact(sock, n)
+    if masked:
+        data = bytes(x ^ mask[i % 4] for i, x in enumerate(data))
+    return op, data
+
+
+@unittest.skipUnless(shutil.which("dotnet"), "dotnet SDK not available")
+class ProxyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        cls.priv = Ed25519PrivateKey.generate()
+        pub = cls.priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        cls.tmp = tempfile.mkdtemp()
+        keys = Path(cls.tmp, "keys.json"); keys.write_text(json.dumps({"k1": b64(pub)}))
+        out = Path(cls.tmp, "bin")
+        subprocess.run(["dotnet", "build", str(ROOT / "proxy"), "-c", "Debug", "-o", str(out), "--nologo", "-v", "q"], check=True, capture_output=True, timeout=300)
+        cls.up_port = free_port()
+        cls.up = ThreadingHTTPServer(("127.0.0.1", cls.up_port), Upstream); cls.up.daemon_threads = True
+        threading.Thread(target=cls.up.serve_forever, daemon=True).start()
+        cls.port, cls.status = free_port(), free_port()
+        cls.proc = subprocess.Popen(["dotnet", str(out / "relay-proxy.dll")], env={**os.environ, "PROXY_PORT": str(cls.port), "STATUS_PORT": str(cls.status), "PROXY_KEYS_FILE": str(keys)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:%d/healthz" % cls.port, timeout=1).read(); break
+            except Exception:
+                time.sleep(0.2)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate(); cls.up.shutdown(); shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def token(self, sub="t", exp=None):
+        payload = json.dumps({"kid": "k1", "exp": exp or int(time.time()) + 600, "sub": sub}).encode()
+        return b64(payload) + "." + b64(self.priv.sign(payload))
+
+    def target(self, path="/", query=""):
+        return urllib.parse.quote("http://127.0.0.1:%d%s%s" % (self.up_port, path, query), safe="")
+
+    def get(self, path, headers=None, token=True, status_port=False):
+        h = dict(headers or {})
+        if token is True:
+            h["Authorization"] = "Bearer " + self.token()
+        elif token:
+            h["Authorization"] = "Bearer " + token
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.status if status_port else self.port, path), headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, dict((k.lower(), v) for k, v in r.headers.items()), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, {}, e.read()
+
+    def traffic(self):
+        return json.loads(self.get("/_traffic", token=False, status_port=True)[2])
+
+    def test_bad_or_missing_token_is_401_and_nothing_is_forwarded(self):
+        Upstream.seen.clear()
+        self.assertEqual(self.get("/p/" + self.target(), token=False)[0], 401)
+        self.assertEqual(self.get("/p/" + self.target(), token="a.b")[0], 401)
+        self.assertEqual(self.get("/p/" + self.target(), token=self.token(exp=1))[0], 401)
+        self.assertEqual(Upstream.seen, [])
+
+    def test_unusable_target_is_400(self):
+        self.assertEqual(self.get("/p/" + urllib.parse.quote("ftp://x/y", safe=""))[0], 400)
+        self.assertEqual(self.get("/p/not-a-url")[0], 400)
+
+    def test_ranged_get_keeps_headers_and_drops_host_authorization_and_relay_sig(self):
+        Upstream.seen.clear()
+        st, h, body = self.get("/p/" + self.target("/file", "?a=1") + "?relay_sig=" + self.token("q"), {"Range": "bytes=10-19", "X-Custom": "kept", "Accept": "text/x"}, token=False)
+        self.assertEqual((st, body), (206, bytes(range(10, 20))))
+        self.assertEqual(h.get("content-range"), "bytes 10-19/10240"); self.assertEqual(h.get("x-upstream"), "yes")
+        s = Upstream.seen[-1]
+        self.assertEqual(s["path"], "/file?a=1")                          # relay_sig is gone, the other query stays
+        self.assertEqual(s["headers"].get("range"), "bytes=10-19"); self.assertEqual(s["headers"].get("x-custom"), "kept")
+        self.assertNotIn("authorization", s["headers"])
+        self.assertEqual(s["headers"]["host"], "127.0.0.1:%d" % self.up_port)   # the target's own host, not the tunnel's
+        Upstream.seen.clear()
+        self.get("/p/" + self.target("/file"), {"Host": "evil.example"})
+        self.assertEqual(Upstream.seen[-1]["headers"]["host"], "127.0.0.1:%d" % self.up_port)
+        self.assertNotIn("authorization", Upstream.seen[-1]["headers"])
+
+    def test_post_body_streams_to_upstream(self):
+        req = urllib.request.Request("http://127.0.0.1:%d/p/%s" % (self.port, self.target("/echo")), data=b"hello body", method="POST", headers={"Authorization": "Bearer " + self.token()})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertEqual(r.read(), b"hello body")
+
+    def test_counters_split_forwarded_from_rejected_and_count_bytes(self):
+        a = self.traffic()
+        self.get("/p/" + self.target("/file")); self.get("/p/" + self.target("/file"), token=False); self.get("/p/not-a-url")
+        b = self.traffic()
+        self.assertEqual((b["fwd"] - a["fwd"], b["r401"] - a["r401"], b["r400"] - a["r400"]), (1, 1, 1))
+        self.assertGreaterEqual(b["u2c"] - a["u2c"], 10240)
+        self.assertEqual(b["inflight"], 0)
+
+    def test_in_flight_counts_a_slow_response_until_it_is_fully_written(self):
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=self.get("/p/" + self.target("/slow")))); t.start()
+        time.sleep(0.7)
+        self.assertEqual(self.traffic()["inflight"], 1)
+        t.join(10)
+        self.assertEqual(len(out["r"][2]), 20000); self.assertEqual(self.traffic()["inflight"], 0)
+
+    def test_websocket_echo_through_the_proxy_counted_while_open(self):
+        before = self.traffic()
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        s.sendall(("GET /p/%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (self.target("/ws"), self.token(), key)).encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += s.recv(1)
+        self.assertIn(b"101", head.split(b"\r\n")[0])
+        mask = os.urandom(4); msg = b"ping through the tunnel"
+        s.sendall(bytes([0x81, 0x80 | len(msg)]) + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(msg)))
+        op, echoed = read_frame(s)
+        self.assertEqual((op, echoed), (1, msg))
+        open_now = self.traffic()
+        self.assertEqual(open_now["inflight"], 1)                                 # the open socket is in flight
+        self.assertGreaterEqual(open_now["c2u"] - before["c2u"], len(msg))        # its bytes count while it is open
+        self.assertGreaterEqual(open_now["u2c"] - before["u2c"], len(msg))
+        s.sendall(bytes([0x88, 0x80]) + mask)                                      # close frame
+        try:
+            read_frame(s)
+        except Exception:
+            pass
+        s.close()
+        for _ in range(50):
+            if self.traffic()["inflight"] == 0:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.traffic()["inflight"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
