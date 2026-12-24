@@ -2,7 +2,9 @@ name: proxy-bench
 # One-off: on one GitHub-hosted runner, time a public GitHub release asset downloaded directly and then through
 # this runner's own relay-proxy behind a quick tunnel. No Azure storage involved.
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - bench
 jobs:
   bench:
     runs-on: ubuntu-latest
