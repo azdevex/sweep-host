@@ -116,6 +116,7 @@ def main():
         warn("no valid relay id; heartbeat disabled")
         return 0
     stop = threading.Event()
+    flush = threading.Event()   # SIGUSR1 from the host: send a beat now (at drain and just before the proxy stops, so its last counts are not lost)
     reason = ["exit"]
 
     def watch_stdin():  # the host writes the outcome, then closes our stdin (or dies, which closes it too)
@@ -125,18 +126,26 @@ def main():
                 reason[0] = line
         except Exception:
             pass
-        stop.set()
+        stop.set(); flush.set()
 
     threading.Thread(target=watch_stdin, daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            signal.signal(sig, lambda *_: stop.set())
+            signal.signal(sig, lambda *_: (stop.set(), flush.set()))
         except Exception:
             pass
+    try:
+        signal.signal(signal.SIGUSR1, lambda *_: flush.set())
+    except Exception:
+        pass
     region, vm = imds()
     tries = 0
     beat(relay_id, region, vm)
-    while not stop.wait(INTERVAL):
+    while True:
+        flush.wait(INTERVAL)
+        if stop.is_set():
+            break
+        flush.clear()
         if region is None and tries < 3:  # IMDS may have been slow at boot; non-Azure hosts give up after a few tries
             tries += 1
             region, vm = imds()

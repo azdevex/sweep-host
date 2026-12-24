@@ -134,6 +134,31 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(sent[0], {"hid": "h", "v": 2, "drain": True, "inflight": 2}); self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done", "inflight": 0})
         self.assertGreaterEqual(c.t, 6)
 
+    def test_drain_flushes_traffic_at_drain_and_before_the_proxy_stops(self):
+        class Proc:
+            def __init__(self, name, log): self.name, self.log, self.alive = name, log, True
+            def send_signal(self, s): self.log.append(self.name + " SIGTERM")
+            def poll(self): return None if self.alive else 0
+            def terminate(self): self.log.append(self.name + " terminate"); self.alive = False
+            def wait(self, timeout=None): pass
+            def kill(self): self.alive = False
+        log = []; c = Clock(); proxy, cf = Proc("proxy", log), Proc("cf", log); counts = iter([1, 1, 0])
+        def sleep(s):
+            c.sleep(s); cf.alive = False
+        sweep.drain_node("h", [proxy, cf], "hold done", ask=lambda p, b: {}, sleep=sleep, clock=c.now, count=lambda: next(counts), flush=lambda: log.append("flush"))
+        self.assertEqual(log, ["flush", "cf SIGTERM", "flush", "proxy terminate"])
+
+    def test_flush_heartbeat_signals_it_and_tolerates_none_and_failures(self):
+        class P:
+            sent = []
+            def send_signal(self, s): self.sent.append(s)
+        p = P(); slept = []
+        sweep.flush_heartbeat(p, sleep=slept.append); sweep.flush_heartbeat(None)
+        self.assertEqual(p.sent, [sweep.signal.SIGUSR1]); self.assertEqual(slept, [4])
+        class Bad:
+            def send_signal(self, s): raise OSError()
+        sweep.flush_heartbeat(Bad(), sleep=slept.append)
+
     def test_schedule_off_drains_a_sole_connector_at_the_mark(self):
         c = Clock(); drained = []
         out = sweep.hold("h", ask=lambda p, b: {"action": "hold", "peers": 0, "schedule": False}, sleep=c.sleep, clock=c.now, until=100_000, now=lambda: 0.0, drain=lambda end: drained.append(end) or "Drained")

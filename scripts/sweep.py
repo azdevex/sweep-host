@@ -123,7 +123,7 @@ def inflight(url="http://127.0.0.1:" + STATUS_PORT + "/_inflight"):
         return None
 
 
-def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic, count=inflight):
+def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic, count=inflight, flush=lambda: None):
     """Leave the slot gracefully: mark draining on the relay, SIGTERM cloudflared (it unregisters its connections, so Cloudflare sends new requests to the other connector,
     and finishes the requests it has), wait for it to exit, wait for the proxy's in-flight count to reach 0 (cap), stop the proxy, close the hold."""
     def poll(extra):
@@ -138,6 +138,7 @@ def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic
             poll({}); last[0] = clock()
     n0 = count()
     poll({"drain": True, "inflight": n0})
+    flush()                                      # report what the proxy has served so far
     log("Drain: marked draining (" + end + "), in-flight " + str(n0 if n0 is not None else "unknown"))
     cf = procs[1] if len(procs) > 1 else None
     start = clock()
@@ -156,6 +157,7 @@ def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic
     while n and clock() - t0 < INFLIGHT_WAIT and clock() - start < DRAIN_BOUND:
         sleep(1); keep(); n = count()
     log("Drain: in-flight requests at exit: " + str(n if n is not None else "unknown") + " after " + str(int(clock() - t0)) + " s")
+    flush()                                      # last counts, before the proxy (their source) stops
     if procs:
         try:
             procs[0].terminate(); procs[0].wait(timeout=10)
@@ -254,6 +256,17 @@ def start_heartbeat(hid):
         return None
 
 
+def flush_heartbeat(process, sleep=time.sleep):
+    """Ask the heartbeat to beat now (SIGUSR1) and give it a moment to send, while the proxy it reads is still up."""
+    if process is None or not hasattr(signal, "SIGUSR1"):
+        return
+    try:
+        process.send_signal(signal.SIGUSR1)
+        sleep(4)
+    except Exception:
+        pass
+
+
 def stop_heartbeat(process, outcome):
     if process is None:
         return
@@ -300,7 +313,7 @@ def main():
             ready = True
             log("Successor up: reporting ready")
         log("Region wanted: holding" + (" (successor)" if answer["successor"] else ""))
-        outcome = hold(hid, ready=ready, until=answer.get("until"), drain=lambda end: drain_node(hid, tunnel, end))
+        outcome = hold(hid, ready=ready, until=answer.get("until"), drain=lambda end: drain_node(hid, tunnel, end, flush=lambda: flush_heartbeat(heartbeat)))
         log("Hold over: " + outcome)
         if outcome == "Ended" and tunnel:   # the relay ended us (stopped, or a legacy handover)
             time.sleep(DRAIN_SECONDS)   # drain: let requests already in flight finish before the proxy goes
