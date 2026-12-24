@@ -114,7 +114,7 @@ def tunnel_ready(tries=45, sleep=time.sleep, status=_status):
     Checked locally on purpose: the public name may still be answered by the old holder's connector."""
     for _ in range(tries):
         try:
-            if status("http://127.0.0.1:8787/") == 401 and status("http://127.0.0.1:" + METRICS_PORT + "/ready") == 200:
+            if status("http://127.0.0.1:8787/p/x") == 401 and status("http://127.0.0.1:" + METRICS_PORT + "/ready") == 200:
                 return True
         except Exception:
             pass

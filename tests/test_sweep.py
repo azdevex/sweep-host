@@ -63,7 +63,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(plain, [{"hid": "h"}])
 
     def test_tunnel_ready_needs_the_local_proxy_401_and_a_connected_cloudflared(self):
-        answers = {"http://127.0.0.1:8787/": iter([None, 401, 401]), "http://127.0.0.1:20241/ready": iter([503, 200])}
+        answers = {"http://127.0.0.1:8787/p/x": iter([None, 401, 401]), "http://127.0.0.1:20241/ready": iter([503, 200])}
         def status(url):
             v = next(answers[url]); 
             if v is None: raise OSError()
