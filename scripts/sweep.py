@@ -16,6 +16,7 @@ IMDS = "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
 POLL_SECONDS = 20
 MAX_SECONDS = 325 * 60
 MAX_POLL_FAILURES = 9
+DRAIN_SECONDS = 10
 
 
 def log(text):
@@ -62,14 +63,18 @@ def post(path, body):
         return json.load(r)
 
 
-def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic):
-    """Poll until the Worker says end. Returns the outcome word. Network trouble is tolerated for a while, then we let go."""
+def hold(hid, ask=post, sleep=time.sleep, clock=time.monotonic, ready=False):
+    """Poll until the Worker says end. Returns the outcome word. Network trouble is tolerated for a while, then we let go.
+    ready=True (a successor that is fully up): every poll says so, the first one at once, so the Worker moves the slot's routing to this holder and drains the old one."""
     deadline = clock() + MAX_SECONDS
     failures = 0
+    first = ready
     while clock() < deadline:
-        sleep(POLL_SECONDS)
+        if not first:
+            sleep(POLL_SECONDS)
+        first = False
         try:
-            answer = ask("/sweep/poll", {"hid": hid})
+            answer = ask("/sweep/poll", {"hid": hid, "ready": True} if ready else {"hid": hid})
             failures = 0
         except Exception:
             failures += 1
@@ -86,14 +91,33 @@ def claim(body, ask=post, sleep=time.sleep):
     for attempt in range(4):
         try:
             answer = ask("/sweep/claim", body)
-            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel")}
+            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor"))}
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404, 409):
-                return {"hold": False, "more": False, "hid": None, "tunnel": None}
+                return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False}
         except Exception:
             pass
         sleep(5 * (attempt + 1))
-    return {"hold": False, "more": False, "hid": None, "tunnel": None}
+    return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False}
+
+
+def tunnel_reachable(host, tries=45, sleep=time.sleep, fetch=None):
+    """The tunnel answers from the public name: the proxy refuses an unsigned request with 401 (nothing else means it is up)."""
+    for _ in range(tries):
+        try:
+            if fetch:
+                code = fetch(host)
+            else:
+                try:
+                    code = urllib.request.urlopen(urllib.request.Request("https://" + host + "/", headers={"User-Agent": "sweep-host"}), timeout=10).status
+                except urllib.error.HTTPError as error:
+                    code = error.code
+            if code == 401:
+                return True
+        except Exception:
+            pass
+        sleep(2)
+    return False
 
 
 def fetch_keys(url="https://runner-relay.ref12cf.workers.dev/sts/keys"):
@@ -175,9 +199,20 @@ def main():
     heartbeat, outcome = start_heartbeat(hid) if hid else None, "Error"
     tunnel = start_tunnel(answer["tunnel"]) if answer.get("tunnel") else []
     try:
-        log("Region wanted: holding")
-        outcome = hold(hid)
+        ready = False
+        if answer["successor"]:
+            # a successor reports ready only when it is fully up: heartbeat, and the proxy + tunnel when tunnels are on (reachable by name)
+            if answer.get("tunnel") and not (tunnel and tunnel_reachable(answer["tunnel"]["host"])):
+                log("Successor not ready: tunnel did not come up; leaving the old holder in place")
+                outcome = "NotReady"
+                return 0
+            ready = True
+            log("Successor up: reporting ready")
+        log("Region wanted: holding" + (" (successor)" if answer["successor"] else ""))
+        outcome = hold(hid, ready=ready)
         log("Hold over: " + outcome)
+        if outcome == "Ended" and tunnel:
+            time.sleep(DRAIN_SECONDS)   # drain: let requests already in flight finish before the proxy goes
         return 0
     finally:
         stop_tunnel(tunnel)

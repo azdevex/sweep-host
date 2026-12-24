@@ -22,9 +22,9 @@ class Clock:
 class SweepTests(unittest.TestCase):
     def test_claim_answers(self):
         got = sweep.claim({}, ask=lambda p, b: {"hold": True, "hid": "h"}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": True, "more": False, "hid": "h", "tunnel": None})
+        self.assertEqual(got, {"hold": True, "more": False, "hid": "h", "tunnel": None, "successor": False})
         got = sweep.claim({}, ask=lambda p, b: {"hold": False, "more": True}, sleep=lambda s: None)
-        self.assertEqual(got, {"hold": False, "more": True, "hid": None, "tunnel": None})
+        self.assertEqual(got, {"hold": False, "more": True, "hid": None, "tunnel": None, "successor": False})
 
     def test_claim_refusal_is_not_retried_but_network_errors_are(self):
         calls = []
@@ -48,6 +48,24 @@ class SweepTests(unittest.TestCase):
         answers = iter([{"action": "hold"}] * 3 + [{"action": "end"}])
         self.assertEqual(sweep.hold("h", ask=lambda p, b: next(answers), sleep=c.sleep, clock=c.now), "Ended")
         self.assertEqual(c.t, 4 * sweep.POLL_SECONDS)
+
+    def test_successor_reports_ready_on_every_poll_and_the_first_is_immediate(self):
+        c = Clock(); sent = []
+        answers = iter([{"action": "hold"}, {"action": "hold"}, {"action": "end"}])
+        def ask(path, body):
+            sent.append((c.t, body)); return next(answers)
+        self.assertEqual(sweep.hold("h", ask=ask, sleep=c.sleep, clock=c.now, ready=True), "Ended")
+        self.assertEqual([b for _, b in sent], [{"hid": "h", "ready": True}] * 3)
+        self.assertEqual(sent[0][0], 0)  # the first poll comes before any sleep
+        self.assertEqual(sent[1][0] - sent[0][0], sweep.POLL_SECONDS)
+        plain = []
+        sweep.hold("h", ask=lambda p, b: (plain.append(b), {"action": "end"})[1], sleep=c.sleep, clock=c.now)
+        self.assertEqual(plain, [{"hid": "h"}])
+
+    def test_tunnel_reachable_needs_the_proxy_401(self):
+        codes = iter([530, 502, 401])
+        self.assertTrue(sweep.tunnel_reachable("relay-x.ref12.dev", sleep=lambda s: None, fetch=lambda h: next(codes)))
+        self.assertFalse(sweep.tunnel_reachable("relay-x.ref12.dev", tries=3, sleep=lambda s: None, fetch=lambda h: 530))
 
     def test_hold_tolerates_blips_then_lets_go(self):
         c = Clock()
