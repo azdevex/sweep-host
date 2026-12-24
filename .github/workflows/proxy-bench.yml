@@ -1,0 +1,31 @@
+name: proxy-bench
+# One-off: on one GitHub-hosted runner, time a public GitHub release asset downloaded directly and then through
+# this runner's own relay-proxy behind a quick tunnel. No Azure storage involved.
+on:
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch proxy release binary and cloudflared
+        run: |
+          sh scripts/fetch-proxy.sh azdevex/sweep-host /tmp/relay-proxy
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+      - name: bench
+        run: |
+          SRC=https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-linux-arm64-jetpack6.tar.zst
+          node -e '
+          const c=require("crypto"),f=require("fs");const {publicKey,privateKey}=c.generateKeyPairSync("ed25519");
+          f.writeFileSync("/tmp/keys.json",JSON.stringify({k1:publicKey.export({format:"jwk"}).x}));
+          const p=Buffer.from(JSON.stringify({kid:"k1",exp:Math.floor(Date.now()/1000)+3600}));
+          f.writeFileSync("/tmp/tok",p.toString("base64url")+"."+c.sign(null,p,privateKey).toString("base64url"))'
+          PROXY_PORT=8787 PROXY_KEYS_FILE=/tmp/keys.json /tmp/relay-proxy >/dev/null 2>&1 &
+          /tmp/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787 >/tmp/cf.log 2>&1 &
+          for i in $(seq 1 30); do H=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cf.log | head -1); [ -n "$H" ] && break; sleep 1; done
+          echo "tunnel up: $([ -n "$H" ] && echo yes)"
+          U=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$SRC")
+          for i in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' $H/healthz)" = 200 ] && break; sleep 1; done
+          echo "direct:"; curl -sL -o /dev/null -w 'code=%{http_code} bytes=%{size_download} time=%{time_total}s MB/s=%{speed_download}\n' "$SRC" | awk -F'MB/s=' '{printf "%s MB/s=%.1f\n",$1,$2/1000000}'
+          echo "via proxy + tunnel:"; curl -sL -o /dev/null -H "Authorization: Bearer $(cat /tmp/tok)" -w 'code=%{http_code} bytes=%{size_download} time=%{time_total}s MB/s=%{speed_download}\n' "$H/p/$U" | awk -F'MB/s=' '{printf "%s MB/s=%.1f\n",$1,$2/1000000}'
