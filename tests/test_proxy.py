@@ -205,6 +205,56 @@ class ProxyTests(unittest.TestCase):
             self.assertNotIn("relay_sig", seen)
         self.assertEqual(Upstream.seen[-1]["path"], "/c/b?comp=tags&sig=ab%2Bcd%3D&a=1&b=2")
 
+    # ---- /v/: the verbatim route (raw target, prefix cut by substring, nothing decoded, re-encoded or parsed) ----
+    def raw(self, rt, token=True, headers=None):
+        """GET with the request target sent exactly as given (http.client does not touch it)."""
+        import http.client
+        h = dict(headers or {})
+        if token is True: h["Authorization"] = "Bearer " + self.token()
+        elif token: h["Authorization"] = "Bearer " + token
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20); c.request("GET", rt, headers=h)
+        r = c.getresponse(); b = r.read(); c.close(); return r.status, b
+
+    def upurl(self, rest):
+        return "http://127.0.0.1:%d%s" % (self.up_port, rest)
+
+    def test_v_forwards_path_and_query_byte_for_byte(self):
+        long_sas = "sv=2023-11-03&ss=bfqt&srt=sco&sp=rwdlacupiytfx&se=2026-12-24T23%3A00%3A00Z&st=2026-12-24T10%3A00%3A00Z&spr=https&sig=" + "aB%2Bc%2Fd%3De%26f+g%20h" * 40
+        for rest in ["/c/blob.bin?comp=tags&sv=2023-11-03&sig=ab%2Bcd%2Fef%3D",
+                     "/c/blob.bin?sv=2023-11-03&sig=ab%2Bcd%2Fef%3D&comp=tags",
+                     "/c/blob.bin?a=%2B&b=%2F&c=%3D&d=%26&e=+&f=%20&g=%2520&h=%25",
+                     "/a%20b+c/d%2Fe/f%2Bg.bin?x=1", "/c/blob.bin?" + long_sas, "/c/blob.bin?comp=", "/c/blob.bin?%7E%7e", "/c//d/./e", "/c/blob.bin?a=1&&b=2&"]:
+            Upstream.seen.clear()
+            st, _ = self.raw("/v/" + self.upurl(rest))
+            self.assertEqual(st, 200, rest)
+            self.assertEqual(Upstream.seen[-1]["path"], rest, "changed in transit")
+
+    def test_v_token_header_or_last_param_suffix_only(self):
+        t = self.token(); base = self.upurl("/c/b?comp=tags&sig=ab%2Bcd%3D")
+        Upstream.seen.clear()
+        self.assertEqual(self.raw("/v/" + base + "&relay_sig=" + t, token=False)[0], 200)
+        self.assertEqual(Upstream.seen[-1]["path"], "/c/b?comp=tags&sig=ab%2Bcd%3D", "suffix cut by substring, nothing else touched")
+        self.assertEqual(self.raw("/v/" + self.upurl("/c/b") + "?relay_sig=" + t, token=False)[0], 200)
+        self.assertEqual(Upstream.seen[-1]["path"], "/c/b")
+        self.assertEqual(self.raw("/v/" + base + "&relay_sig=" + t + "&x=1", token=False)[0], 401, "not the last parameter: not a token")
+        self.assertEqual(self.raw("/v/" + base, token=False)[0], 401)
+        self.assertEqual(self.raw("/v/" + base, token="a.b")[0], 401)
+        self.assertEqual(self.raw("/v/" + base, token=self.token(exp=1))[0], 401)
+        Upstream.seen.clear(); self.raw("/v/" + base + "&relay_sig=" + t, token=self.token())          # header wins; the suffix is still cut
+        self.assertEqual(Upstream.seen[-1]["path"], "/c/b?comp=tags&sig=ab%2Bcd%3D")
+
+    def test_v_bad_targets_are_400_and_counted(self):
+        r0 = self.traffic()["r400"]
+        for rt in ["/v/", "/v//x", "/v/?a=1"]:
+            self.assertEqual(self.raw(rt)[0], 400, rt)
+        self.assertEqual(self.traffic()["r400"], r0 + 3)
+
+    def test_v_counts_traffic_and_usage_and_p_still_works(self):
+        t0 = self.traffic(); self.raw("/v/" + self.upurl("/c/b?x=1"))
+        t1 = self.traffic(); self.assertEqual(t1["fwd"], t0["fwd"] + 1); self.assertGreaterEqual(t1["u2c"], t0["u2c"] + 10240)
+        Upstream.seen.clear(); self.assertEqual(self.get("/p/" + self.target("/c/b", "?x=1"))[0], 200)       # the old route is unchanged
+        self.assertEqual(Upstream.seen[-1]["path"], "/c/b?x=1")
+
     def test_post_body_streams_to_upstream(self):
         req = urllib.request.Request("http://127.0.0.1:%d/p/%s" % (self.port, self.target("/echo")), data=b"hello body", method="POST", headers={"Authorization": "Bearer " + self.token()})
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -256,5 +306,37 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.traffic()["inflight"], 0)
 
 
+    def test_v_websocket_upgrade_with_ws_scheme_and_suffix_token(self):
+        before = self.traffic()
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        s.sendall(("GET /v/%s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % ("ws://127.0.0.1:%d/ws?a=%%2B&relay_sig=%s" % (self.up_port, self.token()), key)).encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += s.recv(1)
+        self.assertIn(b"101", head.split(b"\r\n")[0])
+        mask = os.urandom(4); msg = b"ping through the tunnel"
+        s.sendall(bytes([0x81, 0x80 | len(msg)]) + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(msg)))
+        op, echoed = read_frame(s)
+        self.assertEqual((op, echoed), (1, msg))
+        open_now = self.traffic()
+        self.assertEqual(open_now["inflight"], 1)                                 # the open socket is in flight
+        self.assertGreaterEqual(open_now["c2u"] - before["c2u"], len(msg))        # its bytes count while it is open
+        self.assertGreaterEqual(open_now["u2c"] - before["u2c"], len(msg))
+        s.sendall(bytes([0x88, 0x80]) + mask)                                      # close frame
+        try:
+            read_frame(s)
+        except Exception:
+            pass
+        s.close()
+        for _ in range(50):
+            if self.traffic()["inflight"] == 0:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.traffic()["inflight"], 0)
+
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -58,6 +58,12 @@ app.Map("/p/{**target}", async (HttpContext c) =>
     if (target.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) target = "http://" + target[5..];
     else if (target.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) target = "https://" + target[6..];
     if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { Interlocked.Increment(ref Program.Rej400); c.Response.StatusCode = 400; return; }
+    await Forward(c, uri, use);
+});
+
+// Counts and forwards one authorised request to uri (shared by /p/ and /v/).
+async Task Forward(HttpContext c, Uri uri, long[] use)
+{
     Interlocked.Increment(ref Program.Fwd);
 
     // Count the bytes as they flow in each direction (an open WebSocket included), not at the end.
@@ -66,6 +72,36 @@ app.Map("/p/{**target}", async (HttpContext c) =>
     var up = c.Features.Get<IHttpUpgradeFeature>();
     if (up is { IsUpgradableRequest: true }) c.Features.Set<IHttpUpgradeFeature>(new CountingUpgrade(up, n => Interlocked.Add(ref Program.C2U, n), n => { Interlocked.Add(ref Program.U2C, n); Interlocked.Add(ref use[1], n); }));
     await forwarder.SendAsync(c, uri.GetLeftPart(UriPartial.Authority), invoker, cfg, new TargetTransformer(uri));   // errors answer 502/504 by themselves
+}
+
+// /v/<host>/<path>[?<query>]: the verbatim route. Take the raw request target, cut "/v/" by substring, forward the rest byte for byte (https implied;
+// an explicit http(s)://, ws(s):// scheme is accepted too). No unescape, no re-encode, no query parsing. The token is the Authorization: Bearer header,
+// or relay_sig=<token> as the LAST query parameter, cut off by substring from the final "?relay_sig=" / "&relay_sig=" to the end. Nothing else is touched.
+app.Map("/v/{**target}", async (HttpContext c) =>
+{
+    var rawTarget = c.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "";
+    var rest = rawTarget.StartsWith("/v/", StringComparison.Ordinal) ? rawTarget[3..] : "";
+    string? tok = null;
+    var cut = Math.Max(rest.LastIndexOf("?relay_sig=", StringComparison.Ordinal), rest.LastIndexOf("&relay_sig=", StringComparison.Ordinal));
+    if (cut >= 0 && rest.IndexOf('&', cut + 1) < 0)                      // last parameter only
+    {
+        tok = rest[(cut + "?relay_sig=".Length)..];
+        rest = rest[..cut];
+    }
+    var auth = c.Request.Headers.Authorization.ToString();
+    if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) tok = auth[7..].Trim();
+    var sub = CheckSub(tok, keys, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    if (sub is null) { Interlocked.Increment(ref Program.Rej401); c.Response.StatusCode = 401; return; }
+    var use = Usage.GetOrAdd(sub, _ => new long[2]);
+    Interlocked.Increment(ref use[0]);
+    string target;
+    if (rest.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || rest.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) target = rest;
+    else if (rest.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) target = "https://" + rest[6..];
+    else if (rest.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) target = "http://" + rest[5..];
+    else target = "https://" + rest;
+    // The upstream Uri is built with path and query canonicalization off: no unescape, no dot-segment removal, no re-encode.
+    if (rest.Length == 0 || rest[0] == '/' || rest[0] == '?' || !Uri.TryCreate(target, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true }, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { Interlocked.Increment(ref Program.Rej400); c.Response.StatusCode = 400; return; }
+    await Forward(c, uri, use);
 });
 var usageFile = Environment.GetEnvironmentVariable("USAGE_FILE");   // cumulative {sub:[requests,bytes]}, rewritten every 5 s; the heartbeat reads it (no HTTP endpoint: the tunnel forwards every path)
 if (usageFile is not null) _ = Task.Run(async () => { while (true) { await Task.Delay(5000); try { File.WriteAllText(usageFile + ".tmp", JsonSerializer.Serialize(Usage.ToDictionary(k => k.Key, k => new[] { Interlocked.Read(ref k.Value[0]), Interlocked.Read(ref k.Value[1]) }))); File.Move(usageFile + ".tmp", usageFile, true); } catch { } } });
