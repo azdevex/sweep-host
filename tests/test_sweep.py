@@ -170,7 +170,20 @@ class FetchProxyPin(unittest.TestCase):
 
     def test_only_a_release_tag_pins_the_proxy(self):
         text = (Path(__file__).parent.parent / "scripts" / "sweep.py").read_text()
-        self.assertIn('CODE_REF', text); self.assertIn('v[0-9]', text)
+        self.assertIn('release_pin()', text); self.assertIn('v[0-9]', text)
+
+    def test_release_pin_reads_the_tag_at_head_and_ignores_stable_and_branches(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=d, check=True, capture_output=True)
+            run("init", "-q"); run("commit", "-q", "--allow-empty", "-m", "x"); run("tag", "stable"); run("tag", "v2026.12.24-3"); run("tag", "other")
+            orig = sweep.__file__; sweep.__file__ = str(Path(d) / "sweep.py")
+            try:
+                self.assertEqual(sweep.release_pin(), "v2026.12.24-3")
+                run("tag", "-d", "v2026.12.24-3")
+                self.assertEqual(sweep.release_pin(), "")
+            finally:
+                sweep.__file__ = orig
 
 
 if __name__ == "__main__":

@@ -205,12 +205,22 @@ def fetch_keys(url="https://runner-relay.ref12cf.workers.dev/sts/keys"):
         return json.load(r)["keys"]
 
 
+def release_pin():
+    """The release tag (vYYYY.MM.DD-N) the scripts were checked out at, or "" (a branch, or only the moving stable tag). The workflow files may be older than the code, so read it from git."""
+    try:
+        out = subprocess.run(["git", "tag", "--points-at", "HEAD"], cwd=str(Path(__file__).parent), capture_output=True, text=True, timeout=10).stdout.split()
+        tags = sorted(t for t in out if re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,40}", t))
+        return tags[-1] if tags else ""
+    except Exception:
+        return ""
+
+
 def start_tunnel(info, repo=os.environ.get("CENTRAL_REPO", "azdevex/sweep-host")):
     """Proxy (release binary) + cloudflared with the connector token. Returns the processes to stop later; any failure only means no tunnel."""
     procs = []
     try:
         work = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
-        pin = os.environ.get("CODE_REF", "")   # a release tag as code ref (a proving sweep) pins the proxy to that release; otherwise the release stable points at
+        pin = release_pin()   # scripts checked out at a release tag (a proving sweep) pin the proxy to that release; otherwise the release stable points at
         subprocess.run(["sh", str(Path(__file__).with_name("fetch-proxy.sh")), repo, str(work / "relay-proxy")] + ([pin] if re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,40}", pin) else []), check=True, timeout=120)
         subprocess.run(["curl", "-fsSL", "-o", str(work / "cloudflared"), "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True, timeout=120)
         os.chmod(work / "cloudflared", 0o755)
