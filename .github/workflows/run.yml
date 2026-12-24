@@ -4,8 +4,8 @@ run-name: sweep host (declaration)
 on:
   workflow_dispatch:
     inputs:
-      stub:
-        description: Unused (the devops branch defines the real inputs)
+      payload:
+        description: Unused here (the devops branch holds the real file; one JSON input)
         required: false
         type: string
 permissions:
