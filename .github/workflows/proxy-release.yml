@@ -3,24 +3,31 @@ name: proxy-release
 # Hosts never build it: scripts/fetch-proxy.sh downloads the asset of the release that "stable" points at.
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
-      tag: { description: release tag to (re)build, required: true }
+      tag:
+        description: release tag to (re)build
+        required: true
 permissions:
   contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-        with: { ref: ${{ inputs.tag || github.ref }} }
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: '9.0.x' }
+        with:
+          dotnet-version: '9.0.x'
       - run: dotnet publish proxy -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=false -o out
       - run: |
           cd out && cp relay-proxy relay-proxy-linux-x64 && sha256sum relay-proxy-linux-x64 > relay-proxy-linux-x64.sha256
-          TAG="${{ inputs.tag || github.ref_name }}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "relay-proxy for $TAG"
           gh release upload "$TAG" relay-proxy-linux-x64 relay-proxy-linux-x64.sha256 --clobber
-        env: { GH_TOKEN: ${{ github.token }}, GH_REPO: ${{ github.repository }} }
