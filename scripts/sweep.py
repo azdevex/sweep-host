@@ -132,8 +132,9 @@ def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic
     def keep():                                  # the relay must keep hearing from us through the drain
         if clock() - last[0] >= POLL_SECONDS:
             poll({}); last[0] = clock()
-    poll({"drain": True})
-    log("Drain: marked draining (" + end + ")")
+    n0 = count()
+    poll({"drain": True, "inflight": n0})
+    log("Drain: marked draining (" + end + "), in-flight " + str(n0 if n0 is not None else "unknown"))
     cf = procs[1] if len(procs) > 1 else None
     if cf is not None:
         t0 = clock()
@@ -155,7 +156,7 @@ def drain_node(hid, procs, end, ask=post, sleep=time.sleep, clock=time.monotonic
             procs[0].terminate(); procs[0].wait(timeout=10)
         except Exception:
             pass
-    poll({"done": True, "end": end})
+    poll({"done": True, "end": end, "inflight": n})
     return "Drained"
 
 

@@ -123,7 +123,7 @@ class SweepTests(unittest.TestCase):
             def wait(self, timeout=None): pass
             def kill(self): self.alive = False
         log = []; c = Clock(); proxy, cf = Proc("proxy", log), Proc("cf", log)
-        real_sleep = c.sleep; counts = iter([2, 1, 0])
+        real_sleep = c.sleep; counts = iter([2, 2, 1, 0])
         def sleep(s):
             real_sleep(s)
             if c.t >= 6: cf.alive = False
@@ -131,7 +131,7 @@ class SweepTests(unittest.TestCase):
         def ask(p, b): sent.append(b); return {}
         out = sweep.drain_node("h", [proxy, cf], "hold done", ask=ask, sleep=sleep, clock=c.now, count=lambda: next(counts))
         self.assertEqual(out, "Drained"); self.assertEqual(log, ["cf SIGTERM", "proxy terminate"])
-        self.assertEqual(sent[0], {"hid": "h", "v": 2, "drain": True}); self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done"})
+        self.assertEqual(sent[0], {"hid": "h", "v": 2, "drain": True, "inflight": 2}); self.assertEqual(sent[-1], {"hid": "h", "v": 2, "done": True, "end": "hold done", "inflight": 0})
         self.assertGreaterEqual(c.t, 6)
 
 
