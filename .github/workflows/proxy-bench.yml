@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: fetch proxy release binary and cloudflared
         run: |
-          sh scripts/fetch-proxy.sh azdevex/sweep-host /tmp/relay-proxy
+          curl -fsSL -o /tmp/relay-proxy https://github.com/azdevex/sweep-host/releases/download/v2026.12.24-3/relay-proxy-linux-x64; chmod +x /tmp/relay-proxy
           curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x /tmp/cloudflared
       - name: bench
