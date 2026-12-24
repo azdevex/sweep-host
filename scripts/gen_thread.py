@@ -25,6 +25,10 @@ on:
         description: Links to allow (at most %(n)d)
         required: true
         type: number
+      code_ref:
+        description: Tag or branch of the central repo the scripts are checked out from
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -43,7 +47,7 @@ LINK = """  link%(i)d:
       - uses: actions/checkout@v4          # the code lives in the central repo, not in the (thin) host repo that called us
         with:
           repository: azdevex/sweep-host
-          ref: devops
+          ref: ${{ inputs.code_ref }}
           persist-credentials: false
       - id: sweep
         name: Report region, hold if wanted

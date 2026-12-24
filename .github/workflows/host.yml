@@ -1,7 +1,7 @@
 name: Relay host (central)
 
 # The central reusable workflow: every host repo's run.yml (devops) is a thin caller that passes ONE JSON input, payload.
-# Adding a setting never touches the host repos. payload: {"mode":"sweep","id":"<24 hex>","threads":"10","chain_length":"5"}
+# Adding a setting never touches the host repos. payload (ref = the tag or branch of this repo the links check their scripts out from): {"mode":"sweep","id":"<24 hex>","threads":"10","chain_length":"5"}
 on:
   workflow_call:
     inputs:
@@ -23,6 +23,7 @@ jobs:
       threads: ${{ steps.p.outputs.threads }}
       parallel: ${{ steps.p.outputs.parallel }}
       chain: ${{ steps.p.outputs.chain }}
+      ref: ${{ steps.p.outputs.ref }}
     steps:
       - id: p
         name: Validate the payload and cap the numbers
@@ -39,6 +40,10 @@ jobs:
               return min(hi, max(1, int(v))) if re.fullmatch(r"[0-9]{1,3}", v) else 1
           t, c = cap("threads", 20), cap("chain_length", 30)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              ref = str(p.get("ref", "stable"))
+              if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", ref):
+                  raise SystemExit("bad ref")
+              out.write("ref=" + ref + "\n")
               out.write("id=" + p["id"] + "\n")
               out.write("threads=" + json.dumps(list(range(t))) + "\n")
               out.write("parallel=" + str(t) + "\n")
@@ -52,11 +57,12 @@ jobs:
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
         thread: ${{ fromJSON(needs.plan.outputs.threads) }}
-    uses: azdevex/sweep-host/.github/workflows/thread.yml@devops
+    uses: ./.github/workflows/thread.yml   # resolves to this same repo and commit as host.yml, so a tag pins the whole chain
     with:
       id: ${{ needs.plan.outputs.id }}
       thread: ${{ matrix.thread }}
       chain_length: ${{ fromJSON(needs.plan.outputs.chain) }}
+      code_ref: ${{ needs.plan.outputs.ref }}
     permissions:
       contents: read
       id-token: write
