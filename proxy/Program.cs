@@ -44,9 +44,16 @@ app.Map("/p/{**target}", async (HttpContext c) =>
     var use = Usage.GetOrAdd(sub, _ => new long[2]);
     Interlocked.Increment(ref use[0]);                                  // requests by caller: counts only, never a URL
 
-    var raw = c.Request.Path.Value!.Substring(3);                       // after "/p/"
+    // The target comes from the raw request target, decoded exactly once: Kestrel has already percent-decoded Request.Path, so decoding that again
+    // turned a SAS value's %2B/%2F/%3D into +/ / = (Azure reads + in a query as a space). Whatever follows the first '?' of the raw target is the
+    // caller's own query (relay_sig and friends); the target's own query is inside the encoded part and stays byte for byte.
+    var rawTarget = c.Features.Get<IHttpRequestFeature>()?.RawTarget ?? (c.Request.Path.Value! + c.Request.QueryString.Value);
+    var qi = rawTarget.IndexOf('?');
+    var rawPath = qi < 0 ? rawTarget : rawTarget[..qi];
+    var rawQuery = qi < 0 ? "" : rawTarget[(qi + 1)..];
+    var raw = rawPath.StartsWith("/p/", StringComparison.Ordinal) ? rawPath[3..] : c.Request.Path.Value!.Substring(3);
     var target = Uri.UnescapeDataString(raw.TrimStart('/'));
-    var rest = string.Join("&", c.Request.QueryString.Value?.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Where(x => !x.StartsWith("relay_sig=")) ?? Array.Empty<string>());
+    var rest = string.Join("&", rawQuery.Split('&', StringSplitOptions.RemoveEmptyEntries).Where(x => !x.StartsWith("relay_sig=")));
     if (rest.Length > 0) target += (target.Contains('?') ? "&" : "?") + rest;
     if (target.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) target = "http://" + target[5..];
     else if (target.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) target = "https://" + target[6..];

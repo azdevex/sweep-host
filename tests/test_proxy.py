@@ -177,6 +177,34 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(Upstream.seen[-1]["headers"]["host"], "127.0.0.1:%d" % self.up_port)
         self.assertNotIn("authorization", Upstream.seen[-1]["headers"])
 
+    def dhd(self, url, extra=""):
+        """Exactly what dh-deghost sends: /p/ + encodeURIComponent(full storage URL incl. SAS query)."""
+        return "/p/" + urllib.parse.quote(url, safe="-_.!~*'()") + extra       # JS encodeURIComponent leaves A-Za-z0-9 - _ . ! ~ * ' ( )
+
+    def test_target_query_passes_through_byte_for_byte(self):
+        base = "http://127.0.0.1:%d/c/blob.bin" % self.up_port
+        sas = "sv=2023-11-03&se=2026-12-24T23%3A00%3A00Z&sr=b&sp=rt&sig=ab%2Bcd%2Fef%3D"
+        for q in ["comp=tags&" + sas, sas + "&comp=tags", "comp=tags", sas + "&x=a%26b%3Dc&y=%2520"]:
+            Upstream.seen.clear()
+            st, _, _ = self.get(self.dhd(base + "?" + q))
+            self.assertEqual(st, 200, q)
+            self.assertEqual(Upstream.seen[-1]["path"], "/c/blob.bin?" + q, "query changed in transit")
+
+    def test_target_path_is_decoded_exactly_once(self):
+        Upstream.seen.clear()
+        self.get(self.dhd("http://127.0.0.1:%d/a%%2Fb/c%%2Bd%%20e%%25f/g.bin?z=1" % self.up_port))
+        self.assertEqual(Upstream.seen[-1]["path"], "/a%2Fb/c%2Bd%20e%25f/g.bin?z=1")      # the target's own escapes survive
+
+    def test_relay_sig_is_removed_and_the_targets_own_query_is_kept_intact(self):
+        base = "http://127.0.0.1:%d/c/b" % self.up_port
+        for extra in ["?relay_sig=" + self.token("q"), "?a=1&relay_sig=" + self.token("q") + "&b=2"]:
+            Upstream.seen.clear()
+            self.get(self.dhd(base + "?comp=tags&sig=ab%2Bcd%3D", extra), token=False if "relay_sig" in extra else True)
+            seen = Upstream.seen[-1]["path"]
+            self.assertTrue(seen.startswith("/c/b?comp=tags&sig=ab%2Bcd%3D"), seen)
+            self.assertNotIn("relay_sig", seen)
+        self.assertEqual(Upstream.seen[-1]["path"], "/c/b?comp=tags&sig=ab%2Bcd%3D&a=1&b=2")
+
     def test_post_body_streams_to_upstream(self):
         req = urllib.request.Request("http://127.0.0.1:%d/p/%s" % (self.port, self.target("/echo")), data=b"hello body", method="POST", headers={"Authorization": "Bearer " + self.token()})
         with urllib.request.urlopen(req, timeout=20) as r:
