@@ -1,0 +1,17 @@
+# Declaration only: this file exists so the workflow can be dispatched. The real code is on the devops branch (same file name).
+name: Sweep host
+run-name: sweep host (declaration)
+on:
+  workflow_dispatch:
+    inputs:
+      stub:
+        description: Unused (the devops branch defines the real inputs)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  declared:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "This is the declaration on main. Dispatch with ref devops."
