@@ -27,10 +27,21 @@ def log(text):
 
 
 def imds_region():
+    """Azure region bare (eastus2); AWS runners as aws:<region> (aws:us-east-1); None when neither answers."""
     try:
         req = urllib.request.Request(IMDS, headers={"Metadata": "true"})
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return str(json.load(r).get("compute", {}).get("location") or "").lower() or None
+        with urllib.request.urlopen(req, timeout=2) as r:
+            loc = str(json.load(r).get("compute", {}).get("location") or "").lower()
+            if loc:
+                return loc
+    except Exception:
+        pass
+    try:
+        base = "http://169.254.169.254/latest/"
+        tok = urllib.request.urlopen(urllib.request.Request(base + "api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}), timeout=2).read().decode()
+        with urllib.request.urlopen(urllib.request.Request(base + "meta-data/placement/region", headers={"X-aws-ec2-metadata-token": tok}), timeout=2) as r:
+            reg = r.read().decode().strip().lower()
+        return "aws:" + reg if re.fullmatch(r"[a-z0-9-]{2,32}", reg) else None
     except Exception:
         return None
 
