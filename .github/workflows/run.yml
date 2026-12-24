@@ -1,5 +1,5 @@
 name: Sweep host
-run-name: ${{ inputs.task == 'keepalive' && 'keepalive' || format('sweep {0}', inputs.id) }}
+run-name: sweep ${{ inputs.id }}
 
 # The real workflow, dispatched by the relay Worker with ref devops (main only has a stub with this file name).
 # One run per sweep: an outer matrix of threads, each thread a chain of links (thread.yml). The Worker holds the shared claim set.
@@ -7,15 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       id:
-        description: Opaque sweep run id (24 hex); not used by task keepalive
-        required: false
+        description: Opaque sweep run id (24 hex)
+        required: true
         type: string
-        default: ""
-      task:
-        description: "keepalive: push a version stamp to the keepalive branch (repository activity); empty: a sweep"
-        required: false
-        type: string
-        default: ""
       threads:
         description: Parallel chains (1-20)
         required: true
@@ -37,33 +31,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  keepalive:
-    # Daily dispatch from the relay Worker. Dispatch never gets disabled by GitHub; this push keeps the repo showing recent code activity.
-    # Only this job may write, only to the keepalive branch (main stays declaration-only, devops code-only).
-    if: inputs.task == 'keepalive'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: devops
-      - name: Stamp the keepalive branch
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin keepalive:keepalive 2>/dev/null && git checkout -q keepalive || git checkout -q --orphan keepalive
-          git rm -rq --cached . >/dev/null 2>&1 || true
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir keepalive
-          date -u +"%Y-%m-%dT%H:%M:%SZ" > keepalive/version.txt
-          git add keepalive/version.txt
-          git commit -q -m "keepalive $(cat keepalive/version.txt)"
-          git push -q origin keepalive
-
   plan:
-    if: inputs.task != 'keepalive'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -90,7 +58,6 @@ jobs:
           PY
 
   thread:
-    if: inputs.task != 'keepalive'
     needs: plan
     strategy:
       fail-fast: false
