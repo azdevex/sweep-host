@@ -39,10 +39,25 @@ class TrafficDelta(unittest.TestCase):
         hb.tsent.clear()
         s = self.serve([{"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3}, {"fwd": 14, "r401": 2, "r400": 1, "c2u": 700, "u2c": 9900, "inflight": 0}])
         d1 = hb.traffic_delta(); t1 = d1.pop("_totals")
-        self.assertEqual(d1, {"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3})
+        z = {k: 0 for k in ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")}
+        self.assertEqual(d1, {"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3, **z})
         hb.tsent.update(t1)                                    # the beat succeeded
         d2 = hb.traffic_delta(); d2.pop("_totals")
-        self.assertEqual(d2, {"fwd": 4, "r401": 0, "r400": 0, "c2u": 200, "u2c": 900, "inflight": 0})
+        self.assertEqual(d2, {"fwd": 4, "r401": 0, "r400": 0, "c2u": 200, "u2c": 900, "inflight": 0, **z})
+        s.shutdown()
+
+    def test_status_classes_are_reported_as_differences_and_carried_over_a_failed_beat(self):
+        hb.tsent.clear()
+        a = {"fwd": 9, "r401": 0, "r400": 0, "s2xx": 5, "s3xx": 0, "s4xx": 3, "s5xx": 1, "f502": 0, "f504": 0, "c2u": 0, "u2c": 0, "inflight": 0}
+        b = {**a, "fwd": 14, "s2xx": 8, "s4xx": 5, "s5xx": 2, "f502": 1, "f504": 1}
+        s = self.serve([a, b, b])
+        d1 = hb.traffic_delta(); t1 = d1.pop("_totals")
+        self.assertEqual([d1[k] for k in ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")], [5, 0, 3, 1, 0, 0])
+        hb.tsent.update(t1)
+        d2 = hb.traffic_delta(); d2.pop("_totals")
+        self.assertEqual([d2[k] for k in ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")], [3, 0, 2, 1, 1, 1])
+        d3 = hb.traffic_delta(); d3.pop("_totals")                 # beat 2 failed: nothing was recorded, so the same difference comes again
+        self.assertEqual(d3, d2)
         s.shutdown()
 
     def test_a_failed_beat_carries_the_counts_to_the_next(self):

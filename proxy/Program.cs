@@ -71,7 +71,8 @@ async Task Forward(HttpContext c, Uri uri, long[] use)
     c.Response.Body = new CountingStream(c.Response.Body, null, n => { Interlocked.Add(ref Program.U2C, n); Interlocked.Add(ref use[1], n); });
     var up = c.Features.Get<IHttpUpgradeFeature>();
     if (up is { IsUpgradableRequest: true }) c.Features.Set<IHttpUpgradeFeature>(new CountingUpgrade(up, n => Interlocked.Add(ref Program.C2U, n), n => { Interlocked.Add(ref Program.U2C, n); Interlocked.Add(ref use[1], n); }));
-    await forwarder.SendAsync(c, uri.GetLeftPart(UriPartial.Authority), invoker, cfg, new TargetTransformer(uri));   // errors answer 502/504 by themselves
+    var err = await forwarder.SendAsync(c, uri.GetLeftPart(UriPartial.Authority), invoker, cfg, new TargetTransformer(uri));   // errors answer 502/504 by themselves
+    Program.CountStatus(c.Response.StatusCode, err != ForwarderError.None);
 }
 
 // /v/<host>/<path>[?<query>]: the verbatim route. Take the raw request target, cut "/v/" by substring, forward the rest byte for byte (https implied;
@@ -116,9 +117,18 @@ static Dictionary<string, byte[]> LoadKeys()
 
 public static partial class Program
 {
-    public static long InFlight, Fwd, Rej401, Rej400, C2U, U2C;
+    public static long InFlight, Fwd, Rej401, Rej400, C2U, U2C, S2xx, S3xx, S4xx, S5xx, F502, F504;
+    /// <summary>Counts one forwarded request's answer by class. fromForwarder: the forwarder itself answered (upstream unreachable, timeout) before any upstream response was relayed, so a 502/504 is ours and not the upstream's. 1xx (a WebSocket's 101) is not counted. Counts only.</summary>
+    public static void CountStatus(int status, bool fromForwarder)
+    {
+        if (fromForwarder) { if (status == 504) Interlocked.Increment(ref F504); else if (status == 502) Interlocked.Increment(ref F502); return; }
+        if (status >= 200 && status < 300) Interlocked.Increment(ref S2xx);
+        else if (status >= 300 && status < 400) Interlocked.Increment(ref S3xx);
+        else if (status >= 400 && status < 500) Interlocked.Increment(ref S4xx);
+        else if (status >= 500 && status < 600) Interlocked.Increment(ref S5xx);
+    }
     // Cumulative traffic counters since the proxy started (the heartbeat sends the difference since its last beat). Counts only: no paths, queries or targets.
-    public static string TrafficJson() => $"{{\"fwd\":{Interlocked.Read(ref Fwd)},\"r401\":{Interlocked.Read(ref Rej401)},\"r400\":{Interlocked.Read(ref Rej400)},\"c2u\":{Interlocked.Read(ref C2U)},\"u2c\":{Interlocked.Read(ref U2C)},\"inflight\":{Interlocked.Read(ref InFlight)}}}";
+    public static string TrafficJson() => $"{{\"fwd\":{Interlocked.Read(ref Fwd)},\"r401\":{Interlocked.Read(ref Rej401)},\"r400\":{Interlocked.Read(ref Rej400)},\"s2xx\":{Interlocked.Read(ref S2xx)},\"s3xx\":{Interlocked.Read(ref S3xx)},\"s4xx\":{Interlocked.Read(ref S4xx)},\"s5xx\":{Interlocked.Read(ref S5xx)},\"f502\":{Interlocked.Read(ref F502)},\"f504\":{Interlocked.Read(ref F504)},\"c2u\":{Interlocked.Read(ref C2U)},\"u2c\":{Interlocked.Read(ref U2C)},\"inflight\":{Interlocked.Read(ref InFlight)}}}";
     public static byte[] B64(string s) { s = s.Replace('-', '+').Replace('_', '/'); return Convert.FromBase64String(s.PadRight((s.Length + 3) / 4 * 4, '=')); }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> pubCache = new();   // kid -> public key, parsed once

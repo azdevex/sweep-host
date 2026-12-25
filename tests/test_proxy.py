@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -57,6 +58,12 @@ class Upstream(BaseHTTPRequestHandler):
         if self.path.startswith("/slow"):
             self.send_response(200); self.send_header("Content-Length", "20000"); self.end_headers()
             self.wfile.write(b"x" * 10000); self.wfile.flush(); time.sleep(1.5); self.wfile.write(b"y" * 10000)
+            return
+        m = re.match(r"/status/(\d{3})", self.path)
+        if m:                                                   # answer with exactly that status (for the status-class counters)
+            code = int(m.group(1)); msg = b"x" * 5
+            self.send_response(code); self.send_header("Content-Length", "0" if code in (204, 304) else str(len(msg))); self.end_headers()
+            if code not in (204, 304): self.wfile.write(msg)
             return
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
@@ -150,6 +157,36 @@ class ProxyTests(unittest.TestCase):
 
     def traffic(self):
         return json.loads(self.get("/_traffic", token=False, status_port=True)[2])
+
+    def test_upstream_answers_are_counted_by_status_class_counts_only(self):
+        keys = ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")
+        t0 = self.traffic()
+        for k in keys: self.assertIn(k, t0)
+        base = "http://127.0.0.1:%d/status/" % self.up_port
+        sent = [200, 200, 206, 304, 403, 404, 412, 416, 500, 503]
+        for code in sent:
+            self.get(self.dhd(base + str(code)))
+        t1 = self.traffic()
+        d = {k: t1[k] - t0[k] for k in keys}
+        self.assertEqual(d, {"s2xx": 3, "s3xx": 1, "s4xx": 4, "s5xx": 2, "f502": 0, "f504": 0})
+        self.assertEqual(t1["fwd"] - t0["fwd"], len(sent))
+        self.assertNotIn("/status", json.dumps(t1))            # no paths in the counters
+
+    def test_forwarder_errors_are_counted_apart_from_upstream_5xx(self):
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); dead = s.getsockname()[1]; s.close()     # nothing listens: the forwarder answers 502 itself
+        t0 = self.traffic()
+        st, _, _ = self.get(self.dhd("http://127.0.0.1:%d/x" % dead))
+        t1 = self.traffic()
+        self.assertEqual(st, 502)
+        self.assertEqual((t1["f502"] - t0["f502"], t1["s5xx"] - t0["s5xx"], t1["s4xx"] - t0["s4xx"]), (1, 0, 0))
+        self.assertEqual(t1["r401"], t0["r401"]); self.assertEqual(t1["r400"], t0["r400"])
+
+    def test_rejected_requests_are_not_counted_as_upstream_answers(self):
+        t0 = self.traffic()
+        self.get("/p/" + urllib.parse.quote("http://127.0.0.1:%d/status/200" % self.up_port, safe=""), token=False)   # 401
+        self.get("/p/" + urllib.parse.quote("ftp://x/y", safe=""))                                                    # 400
+        t1 = self.traffic()
+        self.assertEqual([t1[k] - t0[k] for k in ("s2xx", "s4xx", "s5xx", "f502", "r401", "r400")], [0, 0, 0, 0, 1, 1])
 
     def test_bad_or_missing_token_is_401_and_nothing_is_forwarded(self):
         Upstream.seen.clear()

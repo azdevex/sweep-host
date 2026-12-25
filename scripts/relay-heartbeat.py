@@ -69,7 +69,7 @@ def usage_delta():
 
 STATUS_URL = os.environ.get("TRAFFIC_URL") or "http://127.0.0.1:" + (os.environ.get("STATUS_PORT") or "8788") + "/_traffic"
 tsent = {}  # counter -> total already reported (the proxy's counters are cumulative since it started)
-COUNTERS = ("fwd", "r401", "r400", "c2u", "u2c")
+COUNTERS = ("fwd", "r401", "r400", "s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504", "c2u", "u2c")   # s*: upstream answers by class; f502/f504: the proxy's own forwarding errors
 
 
 def traffic_delta():
