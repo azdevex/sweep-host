@@ -41,7 +41,7 @@ class TrafficDelta(unittest.TestCase):
         d1 = hb.traffic_delta(); t1 = d1.pop("_totals")
         z = {k: 0 for k in ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")}
         self.assertEqual(d1, {"fwd": 10, "r401": 2, "r400": 1, "c2u": 500, "u2c": 9000, "inflight": 3, **z})
-        hb.tsent.update(t1)                                    # the beat succeeded
+        hb.tsent.update(t1); hb.peak_pending = 0               # the beat succeeded: totals recorded, peak reset
         d2 = hb.traffic_delta(); d2.pop("_totals")
         self.assertEqual(d2, {"fwd": 4, "r401": 0, "r400": 0, "c2u": 200, "u2c": 900, "inflight": 0, **z})
         s.shutdown()
@@ -58,6 +58,22 @@ class TrafficDelta(unittest.TestCase):
         self.assertEqual([d2[k] for k in ("s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504")], [3, 0, 2, 1, 1, 1])
         d3 = hb.traffic_delta(); d3.pop("_totals")                 # beat 2 failed: nothing was recorded, so the same difference comes again
         self.assertEqual(d3, d2)
+        s.shutdown()
+
+    def test_inflight_sent_is_the_peak_since_the_last_beat_and_a_failed_beat_keeps_it(self):
+        hb.tsent.clear(); hb.peak_pending = 0
+        base = {"fwd": 0, "r401": 0, "r400": 0, "c2u": 0, "u2c": 0, "inflight": 0}
+        s = self.serve([{**base, "peak": 30}, {**base, "peak": 4}, {**base, "peak": 2}, {**base}])
+        d1 = hb.traffic_delta(); d1.pop("_totals")
+        self.assertEqual(d1["inflight"], 30)                                  # the sample was 0; the peak is what the page shows
+        d2 = hb.traffic_delta(); t2 = d2.pop("_totals")
+        self.assertEqual(d2["inflight"], 30)                                  # beat 1 failed (no reset): the 30 is not lost
+        hb.peak_pending = 0                                                    # what a successful beat does
+        d3 = hb.traffic_delta(); d3.pop("_totals")
+        self.assertEqual(d3["inflight"], 2)
+        hb.peak_pending = 0
+        d4 = hb.traffic_delta(); d4.pop("_totals")
+        self.assertEqual(d4["inflight"], 0)                                   # an older proxy with no peak: the sample (0)
         s.shutdown()
 
     def test_a_failed_beat_carries_the_counts_to_the_next(self):

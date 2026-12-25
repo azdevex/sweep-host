@@ -68,6 +68,7 @@ def usage_delta():
 
 
 STATUS_URL = os.environ.get("TRAFFIC_URL") or "http://127.0.0.1:" + (os.environ.get("STATUS_PORT") or "8788") + "/_traffic"
+peak_pending = 0  # highest in-flight seen by the proxy since the last beat that got through (a failed beat keeps it for the next)
 tsent = {}  # counter -> total already reported (the proxy's counters are cumulative since it started)
 COUNTERS = ("fwd", "r401", "r400", "s2xx", "s3xx", "s4xx", "s5xx", "f502", "f504", "c2u", "u2c")   # s*: upstream answers by class; f502/f504: the proxy's own forwarding errors
 
@@ -79,7 +80,9 @@ def traffic_delta():
         with urllib.request.urlopen(STATUS_URL, timeout=2) as r:
             now = json.load(r)
         out = {k: max(0, int(now.get(k, 0)) - tsent.get(k, 0)) for k in COUNTERS}
-        out["inflight"] = max(0, int(now.get("inflight", 0)))
+        global peak_pending
+        peak_pending = max(peak_pending, int(now.get("peak", 0)), int(now.get("inflight", 0)))   # an older proxy sends no peak: the sample is all there is
+        out["inflight"] = max(0, peak_pending)   # the column is the peak in-flight over the beat interval, not the sample at the beat
         out["_totals"] = {k: int(now.get(k, 0)) for k in COUNTERS}
         return out
     except Exception:
@@ -131,6 +134,7 @@ def beat(relay_id, region, vm_size, ended=False, reason=None):
         with urllib.request.urlopen(req, timeout=10):
             if tr:
                 tsent.update(totals)
+                peak_pending = 0
             for sub, (n, b) in delta.items():
                 o = sent.setdefault(sub, [0, 0]); o[0] += n; o[1] += b
             return True

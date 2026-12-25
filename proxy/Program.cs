@@ -29,7 +29,7 @@ app.Use(async (c, next) =>
         else c.Response.StatusCode = 404;
         return;
     }
-    Interlocked.Increment(ref Program.InFlight);
+    Program.NoteInFlight(Interlocked.Increment(ref Program.InFlight));
     try { await next(); } finally { Interlocked.Decrement(ref Program.InFlight); }
 });
 app.MapGet("/healthz", () => "ok");
@@ -117,6 +117,9 @@ static Dictionary<string, byte[]> LoadKeys()
 
 public static partial class Program
 {
+    public static long Peak;   // highest in-flight since the last /_traffic read (the heartbeat's beat); each read starts the next interval at the current count
+    public static void NoteInFlight(long now) { long p; while (now > (p = Interlocked.Read(ref Peak)) && Interlocked.CompareExchange(ref Peak, now, p) != p) { } }
+    public static long TakePeak() => Interlocked.Exchange(ref Peak, Interlocked.Read(ref InFlight));
     public static long InFlight, Fwd, Rej401, Rej400, C2U, U2C, S2xx, S3xx, S4xx, S5xx, F502, F504;
     /// <summary>Counts one forwarded request's answer by class. fromForwarder: the forwarder itself answered (upstream unreachable, timeout) before any upstream response was relayed, so a 502/504 is ours and not the upstream's. 1xx (a WebSocket's 101) is not counted. Counts only.</summary>
     public static void CountStatus(int status, bool fromForwarder)
@@ -128,7 +131,7 @@ public static partial class Program
         else if (status >= 500 && status < 600) Interlocked.Increment(ref S5xx);
     }
     // Cumulative traffic counters since the proxy started (the heartbeat sends the difference since its last beat). Counts only: no paths, queries or targets.
-    public static string TrafficJson() => $"{{\"fwd\":{Interlocked.Read(ref Fwd)},\"r401\":{Interlocked.Read(ref Rej401)},\"r400\":{Interlocked.Read(ref Rej400)},\"s2xx\":{Interlocked.Read(ref S2xx)},\"s3xx\":{Interlocked.Read(ref S3xx)},\"s4xx\":{Interlocked.Read(ref S4xx)},\"s5xx\":{Interlocked.Read(ref S5xx)},\"f502\":{Interlocked.Read(ref F502)},\"f504\":{Interlocked.Read(ref F504)},\"c2u\":{Interlocked.Read(ref C2U)},\"u2c\":{Interlocked.Read(ref U2C)},\"inflight\":{Interlocked.Read(ref InFlight)}}}";
+    public static string TrafficJson() => $"{{\"fwd\":{Interlocked.Read(ref Fwd)},\"r401\":{Interlocked.Read(ref Rej401)},\"r400\":{Interlocked.Read(ref Rej400)},\"s2xx\":{Interlocked.Read(ref S2xx)},\"s3xx\":{Interlocked.Read(ref S3xx)},\"s4xx\":{Interlocked.Read(ref S4xx)},\"s5xx\":{Interlocked.Read(ref S5xx)},\"f502\":{Interlocked.Read(ref F502)},\"f504\":{Interlocked.Read(ref F504)},\"peak\":{Math.Max(TakePeak(), Interlocked.Read(ref InFlight))},\"c2u\":{Interlocked.Read(ref C2U)},\"u2c\":{Interlocked.Read(ref U2C)},\"inflight\":{Interlocked.Read(ref InFlight)}}}";
     public static byte[] B64(string s) { s = s.Replace('-', '+').Replace('_', '/'); return Convert.FromBase64String(s.PadRight((s.Length + 3) / 4 * 4, '=')); }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> pubCache = new();   // kid -> public key, parsed once

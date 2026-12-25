@@ -313,6 +313,21 @@ class ProxyTests(unittest.TestCase):
         t.join(10)
         self.assertEqual(len(out["r"][2]), 20000); self.assertEqual(self.traffic()["inflight"], 0)
 
+    def test_peak_in_flight_is_the_highest_since_the_last_read_and_resets_at_each_read(self):
+        self.traffic()                                                         # a read starts a fresh interval
+        ts = [threading.Thread(target=lambda: self.get("/p/" + self.target("/slow"))) for _ in range(6)]
+        for t in ts: t.start()
+        time.sleep(0.4)
+        for t in ts: t.join(10)
+        a = self.traffic()
+        self.assertEqual(a["inflight"], 0)                                     # all done at the read: the sample alone would say 0
+        self.assertEqual(a["peak"], 6)
+        self.assertEqual(self.traffic()["peak"], 0)                            # reset by the read, nothing in flight since
+        t = threading.Thread(target=lambda: self.get("/p/" + self.target("/slow"))); t.start(); time.sleep(0.3)
+        self.traffic()                                                         # one request open across the read
+        t.join(10)
+        self.assertLessEqual(self.traffic()["peak"], 1)
+
     def test_websocket_echo_through_the_proxy_counted_while_open(self):
         before = self.traffic()
         s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
