@@ -12,6 +12,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+
 RELAY = "https://runner-relay.ref12cf.workers.dev"
 IMDS = "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
 POLL_SECONDS = 20
@@ -172,7 +174,10 @@ def claim(body, ask=post, sleep=time.sleep):
     for attempt in range(4):
         try:
             answer = ask("/sweep/claim", body)
-            return {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor")), "until": answer.get("until")}
+            got = {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor")), "until": answer.get("until")}
+            if answer.get("claim"):   # a region finder won the request: the runner config and the region it is for
+                got.update({"claim": True, "region": answer.get("region"), "jit": answer.get("jit")})
+            return got
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404, 409):
                 return {"hold": False, "more": False, "hid": None, "tunnel": None, "successor": False, "until": None}
@@ -288,6 +293,14 @@ def set_output(more):
             out.write("hasmorejobs=" + ("true" if more else "false") + "\n")
 
 
+def region_claim(run, answer, seen_region):
+    """Won a region request. Never trust the relay's word or our earlier read: region_run re-reads IMDS itself before the runner starts (mismatch: config released, nothing runs)."""
+    import region_run
+    set_output(False)
+    outcome = region_run.run_region(answer, run, imds_region, lambda: post("/sweep/claim", {"id": run, "release": True}), log)
+    return 0 if outcome in ("Succeeded", "RegionMismatch", "NotLinux") else 1
+
+
 def main():
     run, thread, link = os.environ.get("SWEEP_RUN", ""), os.environ.get("SWEEP_THREAD", ""), os.environ.get("SWEEP_LINK", "")
     if not re.fullmatch(r"[0-9a-f]{24}", run) or not thread.isdigit() or not link.isdigit():
@@ -295,6 +308,8 @@ def main():
     region = imds_region()
     log("Sweep " + run + " thread " + thread + " link " + link + " region " + (region or "unknown"))
     answer = claim({"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2})
+    if answer.get("claim"):
+        return region_claim(run, answer, region)
     set_output(answer["more"] and not answer["hold"])   # a miss goes on to the next link; a held region or a refusal ends the chain
     if not answer["hold"]:
         log("Region not wanted: " + ("next link" if answer["more"] else "chain ends"))

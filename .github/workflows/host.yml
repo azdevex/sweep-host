@@ -33,7 +33,7 @@ jobs:
           python3 - <<'PY'
           import json, os, re
           p = json.loads(os.environ["PAYLOAD"])
-          if p.get("mode") != "sweep" or not re.fullmatch(r"[0-9a-f]{24}", str(p.get("id", ""))):
+          if p.get("mode") not in ("sweep", "region") or not re.fullmatch(r"[0-9a-f]{24}", str(p.get("id", ""))):
               raise SystemExit("bad payload")
           def cap(v, hi):
               v = str(p.get(v, ""))
