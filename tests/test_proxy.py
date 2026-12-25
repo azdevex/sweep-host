@@ -181,6 +181,15 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual((t1["f502"] - t0["f502"], t1["s5xx"] - t0["s5xx"], t1["s4xx"] - t0["s4xx"]), (1, 0, 0))
         self.assertEqual(t1["r401"], t0["r401"]); self.assertEqual(t1["r400"], t0["r400"])
 
+    def test_v_route_no_token_401_is_rej_401_and_an_upstream_401_is_an_upstream_4xx(self):
+        t0 = self.traffic()
+        up = "http://127.0.0.1:%d/status/401" % self.up_port
+        self.assertEqual(self.get("/v/" + up, token=False)[0], 401)           # ours: no token (what the echo check sent)
+        self.assertEqual(self.get("/v/" + up)[0], 401)                        # the upstream's own 401 passes through
+        t1 = self.traffic()
+        d = {k: t1[k] - t0[k] for k in ("r401", "fwd", "s4xx")}
+        self.assertEqual(d, {"r401": 1, "fwd": 1, "s4xx": 1})                 # one of each, not mixed
+
     def test_rejected_requests_are_not_counted_as_upstream_answers(self):
         t0 = self.traffic()
         self.get("/p/" + urllib.parse.quote("http://127.0.0.1:%d/status/200" % self.up_port, safe=""), token=False)   # 401

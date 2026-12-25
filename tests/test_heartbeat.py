@@ -76,6 +76,18 @@ class TrafficDelta(unittest.TestCase):
         self.assertEqual(d4["inflight"], 0)                                   # an older proxy with no peak: the sample (0)
         s.shutdown()
 
+    def test_a_401_counted_after_one_beat_shows_in_the_next_beat_exactly_once(self):
+        hb.tsent.clear(); hb.peak_pending = 0
+        z = {"fwd": 0, "r400": 0, "c2u": 0, "u2c": 0, "inflight": 0}
+        s = self.serve([{**z, "r401": 0}, {**z, "r401": 1, "fwd": 4}, {**z, "r401": 1, "fwd": 4}])
+        d1 = hb.traffic_delta(); t1 = d1.pop("_totals"); hb.tsent.update(t1); hb.peak_pending = 0
+        self.assertEqual(d1["r401"], 0)                                       # the beat before the 401: still 0 (a read here is not a bug)
+        d2 = hb.traffic_delta(); t2 = d2.pop("_totals"); hb.tsent.update(t2); hb.peak_pending = 0
+        self.assertEqual((d2["r401"], d2["fwd"]), (1, 4))                     # the next beat shows it
+        d3 = hb.traffic_delta(); d3.pop("_totals")
+        self.assertEqual(d3["r401"], 0)                                       # and only once
+        s.shutdown()
+
     def test_a_failed_beat_carries_the_counts_to_the_next(self):
         hb.tsent.clear()
         s = self.serve([{"fwd": 5, "r401": 0, "r400": 0, "c2u": 1, "u2c": 2, "inflight": 1}, {"fwd": 8, "r401": 0, "r400": 0, "c2u": 4, "u2c": 6, "inflight": 1}])
