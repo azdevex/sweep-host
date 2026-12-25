@@ -72,10 +72,17 @@ class BuildInfoTest(unittest.TestCase):
         self.assertEqual(hb.build_info("/x", run, {"CODE_REF": "v2026.12.24-12"}), {"release": "v2026.12.24-12", "commit": "a94539b4d2c1"})
 
     def test_a_branch_ref_falls_back_to_the_exact_tag_at_head_else_none(self):
-        run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f", "describe --tags --exact-match HEAD": "v2026.12.24-14"})
+        run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f", "tag --points-at HEAD": "v2026.12.24-14"})
         self.assertEqual(hb.build_info("/x", run, {"CODE_REF": "devops"})["release"], "v2026.12.24-14")
         run = self.run_with({"rev-parse HEAD": "a94539b4d2c1e8f09a7b6c5d4e3f2a1b0c9d8e7f"})
         self.assertEqual(hb.build_info("/x", run, {}), {"release": None, "commit": "a94539b4d2c1"})
+
+    def test_stable_resolves_to_the_version_tag_at_the_same_commit(self):
+        head = "f4ef4ad31454e8f09a7b6c5d4e3f2a1b0c9d8e7f"
+        run = self.run_with({"rev-parse HEAD": head, "tag --points-at HEAD": "stable\nv2026.12.24-19\nv2026.12.24-20\nv2026.12.24-9"})
+        self.assertEqual(hb.build_info("/x", run, {"CODE_REF": "stable"}), {"release": "v2026.12.24-20", "commit": "f4ef4ad31454"})   # newest by number, never "stable"
+        run = self.run_with({"rev-parse HEAD": head, "tag --points-at HEAD": "stable"})
+        self.assertIsNone(hb.build_info("/x", run, {"CODE_REF": "stable"})["release"])                    # only a moving tag here: no release name
 
     def test_no_git_means_nothing_reported_and_never_raises(self):
         def boom(*a, **k): raise OSError()

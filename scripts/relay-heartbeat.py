@@ -86,6 +86,12 @@ def traffic_delta():
         return None
 
 
+def newest_version_tag(listing):
+    """The newest v* release tag in a `git tag --points-at HEAD` listing (vYYYY.MM.DD-N: compared as numbers). Moving tags such as "stable" are never a release name."""
+    tags = [t for t in (listing or "").split() if re.fullmatch(r"v[0-9][0-9A-Za-z._-]*", t)]
+    return max(tags, key=lambda t: [int(x) for x in re.findall(r"[0-9]+", t)]) if tags else None
+
+
 def build_info(root=None, run=subprocess.run, env=os.environ):
     """The release this holder runs: the tag its scripts are checked out at (CODE_REF if it is one, else the exact tag at HEAD) and the commit. Missing parts stay None."""
     root = root or str(Path(__file__).resolve().parent.parent)
@@ -97,7 +103,7 @@ def build_info(root=None, run=subprocess.run, env=os.environ):
             return None
     commit = git("rev-parse", "HEAD")
     ref = env.get("CODE_REF") or ""
-    tag = ref if re.fullmatch(r"v[0-9][0-9A-Za-z._-]*", ref) else git("describe", "--tags", "--exact-match", "HEAD")
+    tag = ref if re.fullmatch(r"v[0-9][0-9A-Za-z._-]*", ref) else newest_version_tag(git("tag", "--points-at", "HEAD"))
     return {"release": tag or None, "commit": commit[:12] if commit and re.fullmatch(r"[0-9a-f]{7,40}", commit) else None}
 
 
