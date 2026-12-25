@@ -21,3 +21,10 @@ class GenTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CheckoutFetchesTags(unittest.TestCase):
+    def test_every_link_checks_out_with_tags_so_a_stable_checkout_can_name_its_release(self):
+        text = (root / ".github" / "workflows" / "thread.yml").read_text()
+        self.assertEqual(text.count("actions/checkout@v4"), text.count("fetch-tags: true"))
+        self.assertGreater(text.count("fetch-tags: true"), 0)

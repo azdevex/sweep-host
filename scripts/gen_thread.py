@@ -48,6 +48,7 @@ LINK = """  link%(i)d:
         with:
           repository: azdevex/sweep-host
           ref: ${{ inputs.code_ref }}
+          fetch-tags: true                 # a shallow checkout of "stable" has only that moving tag; the holder names its release from the v* tag at HEAD (relay-heartbeat.py build_info)
           persist-credentials: false
       - id: sweep
         name: Report region, hold if wanted
