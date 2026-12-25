@@ -53,6 +53,7 @@ LINK = """  link%(i)d:
         name: Report region, hold if wanted
         env:
           SWEEP_RUN: ${{ inputs.id }}
+          CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "%(i)d"
         run: python3 scripts/sweep.py
