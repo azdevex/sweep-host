@@ -181,7 +181,7 @@ def claim(body, ask=post, sleep=time.sleep):
             answer = ask("/sweep/claim", body)
             got = {"hold": bool(answer.get("hold")), "more": bool(answer.get("more")), "hid": answer.get("hid"), "tunnel": answer.get("tunnel"), "successor": bool(answer.get("successor")), "until": answer.get("until")}
             if answer.get("claim"):   # a region finder won the request: the runner config and the region it is for
-                got.update({"claim": True, "region": answer.get("region"), "jit": answer.get("jit")})
+                got.update({"claim": True, "region": answer.get("region"), "jit": answer.get("jit"), "os": answer.get("os")})   # os: the OS the job needs; region_run checks this machine against it
             return got
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404, 409):

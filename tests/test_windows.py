@@ -79,6 +79,35 @@ class OsCheck(unittest.TestCase):
         self.assertEqual(sweep.this_os(), {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"))
 
 
+class ClaimToRun(unittest.TestCase):
+    """The whole path: the Worker's answer goes through claim() (which rebuilds it) into run_region. The first Windows proof lost the os here."""
+    def through(self, answer, host):
+        got = sweep.claim({}, ask=lambda path, body: answer, sleep=lambda s: None)
+        started, released = [], []
+        out = region_run.run_region(got, "x", lambda: "westus2", lambda: released.append(1), lambda t: None,
+                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p, host_os_fn=lambda: host)
+        return got, out, started, released
+
+    def test_windows_answer_keeps_its_os_and_starts_the_runner(self):
+        got, out, started, released = self.through({"claim": True, "region": "westus2", "jit": "J", "os": "windows"}, "windows")
+        self.assertEqual(got["os"], "windows")
+        self.assertEqual((out, started, released), ("Succeeded", ["J"], []))
+
+    def test_linux_answer_keeps_its_os_and_starts_the_runner(self):
+        got, out, started, released = self.through({"claim": True, "region": "westus2", "jit": "J", "os": "linux"}, "linux")
+        self.assertEqual(got["os"], "linux")
+        self.assertEqual((out, started, released), ("Succeeded", ["J"], []))
+
+    def test_an_old_worker_answer_without_os_is_linux(self):
+        got, out, started, released = self.through({"claim": True, "region": "westus2", "jit": "J"}, "linux")
+        self.assertEqual((out, started), ("Succeeded", ["J"]))
+        self.assertEqual(self.through({"claim": True, "region": "westus2", "jit": "J"}, "windows")[1], "WrongOs")
+
+    def test_a_windows_answer_on_a_linux_machine_is_refused_through_claim_too(self):
+        got, out, started, released = self.through({"claim": True, "region": "westus2", "jit": "J", "os": "windows"}, "linux")
+        self.assertEqual((out, started, released), ("WrongOs", [], [1]))
+
+
 class RunnerStart(unittest.TestCase):
     def test_windows_starts_run_cmd_through_cmd_exe_like_the_live_relay(self):
         calls = []
