@@ -28,6 +28,13 @@ def host_os():
     return {"Windows": "windows", "Darwin": "macos"}.get(platform.system(), "linux")
 
 
+def work_root():
+    """Where the runner and its _work folder live. On hosted Windows runners the default temp folder is on C:, which is small; RUNNER_TEMP (D:\\a\\_temp there) is on the big D: drive,
+    and these jobs mount large VHDs. Falls back to the default temp folder when RUNNER_TEMP is not set or not a directory (Linux behaves as before: RUNNER_TEMP is /home/runner/work/_temp)."""
+    path = os.environ.get("RUNNER_TEMP", "")
+    return path if path and os.path.isdir(path) else None
+
+
 def region_ok(wanted, read_region):
     """True only when IMDS (read now, by this machine) says exactly the wanted bare Azure region. Unreadable, AWS, or different: False (fail closed)."""
     if not wanted or not re.fullmatch(r"[a-z0-9]{2,32}", wanted):
@@ -62,7 +69,7 @@ def download(root, os_name=None):
 
 def serve(runner, jit, timeout=MAX_SECONDS):
     result = []
-    command = [str(Path(runner) / "run.cmd")] if host_os() == "windows" else ["./run.sh"]
+    command = ["cmd.exe", "/d", "/c", "run.cmd"] if host_os() == "windows" else ["./run.sh"]   # the same start the live relay-host.py uses on Windows
     process = subprocess.Popen(command + ["--jitconfig", jit], cwd=runner, env=child_environment(os.environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def drain():
@@ -108,7 +115,8 @@ def run_region(answer, run_id, read_region, release, log, serve_fn=None, downloa
         except Exception:
             pass
         return "WrongOs"
-    with tempfile.TemporaryDirectory(prefix="region-") as temp:
+    # ignore_cleanup_errors: a file the finished job left locked (Windows) must not turn a finished private job into a failed link
+    with tempfile.TemporaryDirectory(prefix="region-", dir=work_root(), ignore_cleanup_errors=True) as temp:
         runner = (download_fn or (lambda p: download(p, expected)))(Path(temp))
         outcome = (serve_fn or serve)(runner, jit)
     log("Private job " + outcome)

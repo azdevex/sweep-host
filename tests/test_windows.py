@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,70 @@ class OsCheck(unittest.TestCase):
     def test_the_link_reports_the_os_it_runs_on(self):
         self.assertIn(sweep.this_os(), ("linux", "windows", "macos"))
         self.assertEqual(sweep.this_os(), {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"))
+
+
+class RunnerStart(unittest.TestCase):
+    def test_windows_starts_run_cmd_through_cmd_exe_like_the_live_relay(self):
+        calls = []
+        class Fake:
+            class stdout:
+                def __iter__(self): return iter([])
+                def close(self): pass
+            stdout = stdout()
+            def wait(self, timeout=None): return 0
+        orig = (region_run.subprocess.Popen, region_run.host_os)
+        try:
+            region_run.subprocess.Popen = lambda cmd, **kw: calls.append(cmd) or Fake()
+            region_run.host_os = lambda: "windows"
+            region_run.serve(Path("."), "JIT")
+            region_run.host_os = lambda: "linux"
+            region_run.serve(Path("."), "JIT")
+        finally:
+            region_run.subprocess.Popen, region_run.host_os = orig
+        self.assertEqual(calls[0], ["cmd.exe", "/d", "/c", "run.cmd", "--jitconfig", "JIT"])
+        self.assertEqual(calls[1], ["./run.sh", "--jitconfig", "JIT"])
+
+    def test_the_runner_works_under_runner_temp_when_there_is_one_and_a_locked_file_never_fails_the_link(self):
+        with tempfile.TemporaryDirectory() as t:
+            old = os.environ.get("RUNNER_TEMP")
+            try:
+                os.environ["RUNNER_TEMP"] = t
+                self.assertEqual(region_run.work_root(), t)
+                seen = []
+                out = region_run.run_region({"claim": True, "region": "westus2", "jit": "J", "os": "linux"}, "x", lambda: "westus2", lambda: None, lambda m: None,
+                                            serve_fn=lambda r, j: seen.append(str(r)) or "Succeeded", download_fn=lambda p: seen.append(str(p)) or p, host_os_fn=lambda: "linux")
+                self.assertEqual(out, "Succeeded"); self.assertTrue(seen[0].startswith(t))
+                os.environ["RUNNER_TEMP"] = os.path.join(t, "missing")
+                self.assertIsNone(region_run.work_root())
+                del os.environ["RUNNER_TEMP"]
+                self.assertIsNone(region_run.work_root())
+            finally:
+                if old is None: os.environ.pop("RUNNER_TEMP", None)
+                else: os.environ["RUNNER_TEMP"] = old
+        self.assertIn("ignore_cleanup_errors=True", (root / "scripts" / "region_run.py").read_text(encoding="utf-8"))
+
+
+class SlotSweepBody(unittest.TestCase):
+    def sent(self, cpu):
+        sent = []
+        orig = (sweep.claim, sweep.imds_region, sweep.cpu_block)
+        env = dict(os.environ)
+        try:
+            sweep.imds_region = lambda: "eastus2"; sweep.cpu_block = lambda: cpu
+            sweep.claim = lambda body, *a, **k: sent.append(body) or {"hold": False, "more": False, "hid": None}
+            os.environ.update(SWEEP_RUN="a" * 24, SWEEP_THREAD="0", SWEEP_LINK="1")
+            sweep.main()
+        finally:
+            sweep.claim, sweep.imds_region, sweep.cpu_block = orig
+        return sent[0]
+
+    def test_a_linux_slot_sweep_claim_body_only_gains_os_and_cpu(self):
+        today = {"id": "a" * 24, "thread": 0, "link": 1, "region": "eastus2", "v": 2}   # what region-test-1 sends
+        body = self.sent({"vendor_id": "AuthenticAMD"})
+        self.assertEqual({k: v for k, v in body.items() if k not in ("os", "cpu")}, today)
+        self.assertEqual(set(body) - set(today), {"os", "cpu"})
+        self.assertEqual(body["os"], sweep.this_os())
+        self.assertEqual(set(self.sent({})) - set(today), {"os"}, "no cpu key when nothing could be read")
 
 
 class Workflows(unittest.TestCase):
