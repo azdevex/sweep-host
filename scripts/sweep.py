@@ -37,12 +37,17 @@ def log(text):
             out.write(text + "\n")
 
 
+_IMDS_LAST = {}
+
+
 def imds_region():
-    """Azure region bare (eastus2); AWS runners as aws:<region> (aws:us-east-1); None when neither answers."""
+    """Azure region bare (eastus2); AWS runners as aws:<region> (aws:us-east-1); None when neither answers. The Azure answer is kept for the CPU profile (vmSize)."""
     try:
         req = urllib.request.Request(IMDS, headers={"Metadata": "true"})
         with urllib.request.urlopen(req, timeout=2) as r:
-            loc = str(json.load(r).get("compute", {}).get("location") or "").lower()
+            answer = json.load(r)
+            _IMDS_LAST["answer"] = answer
+            loc = str(answer.get("compute", {}).get("location") or "").lower()
             if loc:
                 return loc
     except Exception:
@@ -288,13 +293,26 @@ def set_output(more):
             out.write("hasmorejobs=" + ("true" if more else "false") + "\n")
 
 
+def cpu_block():
+    """The CPU profile for the claim body. Never raises and never waits: no profile is better than a slow or failed link."""
+    try:
+        import cpu_profile
+        return cpu_profile.profile(_IMDS_LAST.get("answer"))
+    except Exception:
+        return {}
+
+
 def main():
     run, thread, link = os.environ.get("SWEEP_RUN", ""), os.environ.get("SWEEP_THREAD", ""), os.environ.get("SWEEP_LINK", "")
     if not re.fullmatch(r"[0-9a-f]{24}", run) or not thread.isdigit() or not link.isdigit():
         raise ValueError("bad inputs")
     region = imds_region()
     log("Sweep " + run + " thread " + thread + " link " + link + " region " + (region or "unknown"))
-    answer = claim({"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2})
+    body = {"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2}
+    cpu = cpu_block()
+    if cpu:
+        body["cpu"] = cpu   # CPU profile for the relay's statistics: logging only, nothing decides on it
+    answer = claim(body)
     set_output(answer["more"] and not answer["hold"])   # a miss goes on to the next link; a held region or a refusal ends the chain
     if not answer["hold"]:
         log("Region not wanted: " + ("next link" if answer["more"] else "chain ends"))
