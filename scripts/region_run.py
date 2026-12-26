@@ -11,12 +11,21 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import zipfile
 from pathlib import Path
 import urllib.request
 
 VERSION = "2.338.0"
-ASSET = ("actions-runner-linux-x64-%s.tar.gz", "af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32")
+ASSETS = {
+    "linux": ("actions-runner-linux-x64-%s.tar.gz", "af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32"),
+    "windows": ("actions-runner-win-x64-%s.zip", "f48e0750a21812bca5f82de5f7f5aeae71abee647fab5a582f1742d07eba455f"),   # the checksum the official release notes list
+}
+ASSET = ASSETS["linux"]
 MAX_SECONDS = 350 * 60
+
+
+def host_os():
+    return {"Windows": "windows", "Darwin": "macos"}.get(platform.system(), "linux")
 
 
 def region_ok(wanted, read_region):
@@ -30,23 +39,31 @@ def child_environment(source):
     return {k: v for k, v in source.items() if not k.upper().startswith(("GITHUB_", "ACTIONS_", "RUNNER_", "RELAY_", "SWEEP_")) and k.upper() not in {"GH_TOKEN", "GH_ENTERPRISE_TOKEN"}}
 
 
-def download(root):
-    name = ASSET[0] % VERSION
+def download(root, os_name=None):
+    asset = ASSETS.get(os_name or host_os())
+    if asset is None:
+        raise RuntimeError("No official runner package for this OS")
+    name = asset[0] % VERSION
     archive = root / name
     with urllib.request.urlopen("https://github.com/actions/runner/releases/download/v%s/%s" % (VERSION, name), timeout=120) as r, archive.open("wb") as out:
         shutil.copyfileobj(r, out)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != ASSET[1]:
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != asset[1]:
         raise RuntimeError("Official runner download checksum mismatch")
     runner = root / "runner"
     runner.mkdir()
-    with tarfile.open(archive) as package:
-        package.extractall(runner, filter="data")
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(runner)
+    else:
+        with tarfile.open(archive) as package:
+            package.extractall(runner, filter="data")
     return runner
 
 
 def serve(runner, jit, timeout=MAX_SECONDS):
     result = []
-    process = subprocess.Popen(["./run.sh", "--jitconfig", jit], cwd=runner, env=child_environment(os.environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    command = [str(Path(runner) / "run.cmd")] if host_os() == "windows" else ["./run.sh"]
+    process = subprocess.Popen(command + ["--jitconfig", jit], cwd=runner, env=child_environment(os.environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def drain():
         for line in process.stdout:
@@ -61,13 +78,15 @@ def serve(runner, jit, timeout=MAX_SECONDS):
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if host_os() == "windows":   # run.cmd starts the listener as a child: kill the whole tree
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         process.kill(); process.wait()
         raise RuntimeError("Runner deadline exceeded") from None
     thread.join(timeout=10)
     return result[-1] if result else "NoJob"
 
 
-def run_region(answer, run_id, read_region, release, log, serve_fn=None, download_fn=None):
+def run_region(answer, run_id, read_region, release, log, serve_fn=None, download_fn=None, host_os_fn=None):
     """answer: the relay's claim answer {claim, region, jit}. Returns the outcome word. The IMDS re-check comes first; a mismatch releases the config (the relay puts the job back to seeking)."""
     wanted = answer.get("region")
     if not region_ok(wanted, read_region):
@@ -80,11 +99,17 @@ def run_region(answer, run_id, read_region, release, log, serve_fn=None, downloa
     jit = answer["jit"]
     print("::add-mask::" + jit, flush=True)
     log("Region verified by IMDS on this machine: " + wanted)
-    if platform.system() != "Linux" and serve_fn is None:
-        release()
-        return "NotLinux"
+    host_os_fn = host_os_fn or host_os
+    expected = str(answer.get("os") or "linux")   # the relay says which OS the job needs; this machine must be that OS (it is checked on the relay as well)
+    if expected != host_os_fn() or (serve_fn is None and expected not in ASSETS):
+        log("OS check failed on this machine: not starting the runner")
+        try:
+            release()
+        except Exception:
+            pass
+        return "WrongOs"
     with tempfile.TemporaryDirectory(prefix="region-") as temp:
-        runner = (download_fn or download)(Path(temp))
+        runner = (download_fn or (lambda p: download(p, expected)))(Path(temp))
         outcome = (serve_fn or serve)(runner, jit)
     log("Private job " + outcome)
     return outcome

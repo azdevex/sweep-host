@@ -39,12 +39,17 @@ def log(text):
             out.write(text + "\n")
 
 
+_IMDS_LAST = {}
+
+
 def imds_region():
-    """Azure region bare (eastus2); AWS runners as aws:<region> (aws:us-east-1); None when neither answers."""
+    """Azure region bare (eastus2); AWS runners as aws:<region> (aws:us-east-1); None when neither answers. The Azure answer is kept for the CPU profile (vmSize)."""
     try:
         req = urllib.request.Request(IMDS, headers={"Metadata": "true"})
         with urllib.request.urlopen(req, timeout=2) as r:
-            loc = str(json.load(r).get("compute", {}).get("location") or "").lower()
+            answer = json.load(r)
+            _IMDS_LAST["answer"] = answer
+            loc = str(answer.get("compute", {}).get("location") or "").lower()
             if loc:
                 return loc
     except Exception:
@@ -293,12 +298,26 @@ def set_output(more):
             out.write("hasmorejobs=" + ("true" if more else "false") + "\n")
 
 
+def this_os():
+    """The OS this link really runs on (the relay refuses a claim whose OS differs from the job's): linux | windows | macos."""
+    return {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+
+
 def region_claim(run, answer, seen_region):
     """Won a region request. Never trust the relay's word or our earlier read: region_run re-reads IMDS itself before the runner starts (mismatch: config released, nothing runs)."""
     import region_run
     set_output(False)
     outcome = region_run.run_region(answer, run, imds_region, lambda: post("/sweep/claim", {"id": run, "release": True}), log)
-    return 0 if outcome in ("Succeeded", "RegionMismatch", "NotLinux") else 1
+    return 0 if outcome in ("Succeeded", "RegionMismatch", "WrongOs") else 1
+
+
+def cpu_block():
+    """The CPU profile for the claim body. Never raises and never waits: no profile is better than a slow or failed link."""
+    try:
+        import cpu_profile
+        return cpu_profile.profile(_IMDS_LAST.get("answer"))
+    except Exception:
+        return {}
 
 
 def main():
@@ -307,7 +326,11 @@ def main():
         raise ValueError("bad inputs")
     region = imds_region()
     log("Sweep " + run + " thread " + thread + " link " + link + " region " + (region or "unknown"))
-    answer = claim({"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2})
+    body = {"id": run, "thread": int(thread), "link": int(link), "region": region, "v": 2, "os": this_os()}
+    cpu = cpu_block()
+    if cpu:
+        body["cpu"] = cpu   # CPU profile for the relay's statistics: logging only, nothing decides on it
+    answer = claim(body)
     if answer.get("claim"):
         return region_claim(run, answer, region)
     set_output(answer["more"] and not answer["hold"])   # a miss goes on to the next link; a held region or a refusal ends the chain

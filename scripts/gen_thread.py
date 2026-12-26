@@ -29,6 +29,11 @@ on:
         description: Tag or branch of the central repo the scripts are checked out from
         required: true
         type: string
+      os:
+        description: linux (default) or windows - the OS of the links (a Windows chain is for region-pinned Windows jobs only)
+        required: false
+        default: linux
+        type: string
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ jobs:
 
 LINK = """  link%(i)d:
 %(needs)s    if: ${{ %(cond)s }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 355
     outputs:
       hasmorejobs: ${{ steps.sweep.outputs.hasmorejobs }}
@@ -57,7 +62,9 @@ LINK = """  link%(i)d:
           CODE_REF: ${{ inputs.code_ref }}
           SWEEP_THREAD: ${{ inputs.thread }}
           SWEEP_LINK: "%(i)d"
-        run: python3 scripts/sweep.py
+          PYTHONUTF8: "1"
+        shell: bash                        # Git bash on Windows too; "python" there, "python3" on Linux
+        run: if [ "$RUNNER_OS" = Windows ]; then python scripts/sweep.py; else python3 scripts/sweep.py; fi
 """
 
 

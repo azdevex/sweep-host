@@ -23,19 +23,19 @@ class RegionTests(unittest.TestCase):
     def test_mismatch_releases_and_never_starts_the_runner(self):
         started, released = [], []
         out = region_run.run_region({"claim": True, "region": "westus2", "jit": "J"}, "x", lambda: "eastus2", lambda: released.append(1), lambda t: None,
-                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p)
+                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p, host_os_fn=lambda: "linux")
         self.assertEqual((out, started, released), ("RegionMismatch", [], [1]))
 
     def test_unreadable_imds_releases_too(self):
         started, released = [], []
         out = region_run.run_region({"claim": True, "region": "westus2", "jit": "J"}, "x", lambda: None, lambda: released.append(1), lambda t: None,
-                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p)
+                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p, host_os_fn=lambda: "linux")
         self.assertEqual((out, started, released), ("RegionMismatch", [], [1]))
 
     def test_match_starts_the_runner(self):
         started, released = [], []
         out = region_run.run_region({"claim": True, "region": "westus2", "jit": "J"}, "x", lambda: "westus2", lambda: released.append(1), lambda t: None,
-                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p)
+                                    serve_fn=lambda r, j: started.append(j) or "Succeeded", download_fn=lambda p: p, host_os_fn=lambda: "linux")
         self.assertEqual((out, started, released), ("Succeeded", ["J"], []))
 
     def test_claim_passes_the_config_through(self):
