@@ -75,7 +75,7 @@ def render(n=MAX_CHAIN):
             needs, cond = "", "inputs.chain_length > 0"
         else:
             needs = "    needs: link%d\n" % (i - 1)
-            cond = "contains(needs.*.outputs.hasmorejobs, 'true') && inputs.chain_length > %d" % i
+            cond = "needs.link%d.outputs.hasmorejobs == 'true' && inputs.chain_length > %d" % (i - 1, i)
         out += LINK % {"i": i, "needs": needs, "cond": cond}
     return out
 
